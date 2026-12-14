@@ -219,6 +219,12 @@ which is resolved once for both.
 | `allow_http` | boolean | `false` | Permit a plain HTTP endpoint. |
 | `path_style` | boolean | `false` | Address buckets as `host/bucket/key` rather than by virtual host. |
 
+A bucket whose name ends in `--x-s3` or `--xa-s3` is an S3 Express One
+Zone directory bucket. icetray reads it through the zonal endpoint its
+name encodes, signing with session credentials from `CreateSession` that
+the credentials above obtain, so the role needs `s3express:CreateSession`
+on the bucket. No configuration key turns this on.
+
 ### `[[storage.rewrite]]`
 
 Each rule replaces a location prefix before any read, for tables whose

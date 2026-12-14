@@ -70,6 +70,10 @@ pub(crate) const PATH_SEPARATOR: char = '/';
 /// Hadoop-based writers record and reads the same as `s3://`.
 const S3_SCHEMES: [&str; 2] = ["s3://", "s3a://"];
 
+/// The bucket-name suffixes AWS reserves for directory buckets: `--x-s3`
+/// in an Availability Zone, `--xa-s3` in a Local Zone.
+const S3_EXPRESS_SUFFIXES: [&str; 2] = ["--x-s3", "--xa-s3"];
+
 /// The store name `object_store`'s own S3 errors carry, so an error from the
 /// credential bridge reads like one from the client it serves.
 const S3_STORE_NAME: &str = "S3";
@@ -682,7 +686,8 @@ impl Storage {
             .with_bucket_name(bucket)
             .with_client_options(client)
             .with_retry(retry)
-            .with_virtual_hosted_style_request(!s3.path_style);
+            .with_virtual_hosted_style_request(!s3.path_style)
+            .with_s3_express(is_s3_express_bucket(bucket));
         if let Some(endpoint) = s3.endpoint.as_deref() {
             builder = builder.with_endpoint(endpoint);
         }
@@ -859,6 +864,15 @@ fn s3_bucket(prefix: &str) -> Option<&str> {
         .iter()
         .find_map(|scheme| prefix.strip_prefix(scheme))
         .map(|authority| authority.trim_end_matches(PATH_SEPARATOR))
+}
+
+/// Whether `bucket` is an S3 directory bucket, whose requests go to the
+/// zonal endpoint its name encodes and sign with session credentials
+/// from `CreateSession`.
+fn is_s3_express_bucket(bucket: &str) -> bool {
+    S3_EXPRESS_SUFFIXES
+        .iter()
+        .any(|suffix| bucket.ends_with(suffix))
 }
 
 /// Why `location`, as given, names no store this process builds, or
@@ -2426,6 +2440,32 @@ mod tests {
         assert!(!Arc::ptr_eq(&first.store, &hadoop.store));
         assert_eq!(first.path, Path::from("x/y"));
         assert_eq!(hadoop.path, Path::from("x/y"));
+    }
+
+    #[test]
+    fn test_is_s3_express_bucket_by_reserved_suffix() {
+        assert!(is_s3_express_bucket("table--usw2-az1--x-s3"));
+        assert!(is_s3_express_bucket("table--use1-az4--xa-s3"));
+        assert!(!is_s3_express_bucket("table-usw2-az1"));
+        assert!(!is_s3_express_bucket("x-s3"));
+    }
+
+    #[test]
+    fn test_locate_builds_s3_express_store_for_directory_bucket() {
+        let storage = Storage::new(StorageConfig {
+            s3: Some(S3Config {
+                region: Some("us-west-2".to_string()),
+                access_key_id: Some(TEST_KEY_ID.to_string()),
+                secret_access_key: Some(TEST_SECRET.to_string()),
+                ..S3Config::default()
+            }),
+            ..StorageConfig::default()
+        });
+        let located = storage
+            .locate_loaded("s3://table--usw2-az1--x-s3/db/t")
+            .unwrap();
+        assert_eq!(located.path, Path::from("db/t"));
+        assert!(storage.locate_loaded("s3://table--x-s3/db/t").is_err());
     }
 
     #[test]
