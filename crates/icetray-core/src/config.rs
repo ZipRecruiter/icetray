@@ -544,6 +544,17 @@ pub enum ConfigViolation {
         /// Its residency.
         residency: Residency,
     },
+    /// A resident-bytes budget of zero, which refuses every load of the
+    /// table as `over_budget`.
+    #[error("tables[{index}].resident_budget_bytes 0 is not above zero")]
+    ResidentBudgetZero {
+        /// The table's position in `tables`.
+        index: usize,
+    },
+    /// A chunk-file budget of zero, which refuses every chunk file a
+    /// `disk` table writes.
+    #[error("storage.local.index_budget_bytes 0 is not above zero")]
+    IndexBudgetZero,
     /// Disk residency with no local directory to write chunk files to.
     /// Raised by validation, which names the setting by the table's place
     /// in `tables`, and again by a load, which knows the table by name
@@ -1167,6 +1178,14 @@ fn validate(config: &Config) -> std::result::Result<(), ConfigViolation> {
             PARSE_CACHE_SHARDS,
         )?;
     }
+    if config
+        .storage
+        .local
+        .as_ref()
+        .is_some_and(|local| local.index_budget_bytes == Some(0))
+    {
+        return Err(ConfigViolation::IndexBudgetZero);
+    }
     if let Some(local) = &config.storage.local
         && local.has_page_cache_level()
         && local.page_cache_disk_bytes < PAGE_CACHE_DISK_BLOCK_BYTES
@@ -1234,7 +1253,11 @@ fn validate_tables(config: &Config) -> std::result::Result<(), ConfigViolation> 
             });
         }
         match table.residency {
-            Residency::Full => {}
+            Residency::Full => {
+                if table.resident_budget_bytes == Some(0) {
+                    return Err(ConfigViolation::ResidentBudgetZero { index });
+                }
+            }
             Residency::Disk | Residency::Bloom => {
                 if let Some(bytes) = table.resident_budget_bytes {
                     return Err(ConfigViolation::BudgetWithoutResidency {
@@ -4236,6 +4259,20 @@ locaton = "typo"
                 residency: Residency::Disk,
             }
         );
+    }
+
+    #[test]
+    fn test_parse_refuses_a_zero_byte_budget() {
+        let resident = format!("{}\nresident_budget_bytes = 0\n", TOML_MINIMAL.trim_end());
+        assert_eq!(
+            violation(&resident),
+            ConfigViolation::ResidentBudgetZero { index: 0 }
+        );
+        let index = format!(
+            "{TOML_MINIMAL}\n{}index_budget_bytes = 0\n",
+            local_with_disk_level(PAGE_CACHE_DISK_BLOCK_BYTES)
+        );
+        assert_eq!(violation(&index), ConfigViolation::IndexBudgetZero);
     }
 
     /// A set `cache_bytes` whose page part, the whole of it at a row
