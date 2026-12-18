@@ -1919,7 +1919,7 @@ impl StorageConfig {
     /// table's location is checked against before anything is read.
     pub fn location_error(&self, location: &str) -> Option<LocationError> {
         let rewritten = self.rewritten(location);
-        storage::unbuildable(&rewritten).map(|fault| LocationError {
+        storage::unbuildable(&rewritten, self.s3.as_ref()).map(|fault| LocationError {
             location: rewritten.into_owned(),
             fault,
         })
@@ -4473,6 +4473,26 @@ locaton = "typo"
         assert_eq!(
             violation(&to_nothing),
             refused("mem://x/kv", LocationFault::NoStore)
+        );
+    }
+
+    /// A static table in an S3 directory bucket is refused while
+    /// `storage.s3.endpoint` is set, and read without it.
+    #[test]
+    fn test_parse_refuses_a_directory_bucket_under_an_endpoint() {
+        let location = "s3://kv--usw2-az1--x-s3/db/kv";
+        let at = TOML_MINIMAL.replace("s3://example-warehouse/db/kv", location);
+        assert!(Config::parse(&at).is_ok());
+        let endpoint = format!("{at}\n[storage.s3]\nendpoint = \"https://s3.example\"\n");
+        assert_eq!(
+            violation(&endpoint),
+            ConfigViolation::TableLocation {
+                index: 0,
+                source: LocationError {
+                    location: location.to_string(),
+                    fault: LocationFault::DirectoryBucketEndpoint,
+                },
+            }
         );
     }
 

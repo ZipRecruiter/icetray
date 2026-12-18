@@ -219,11 +219,17 @@ which is resolved once for both.
 | `allow_http` | boolean | `false` | Permit a plain HTTP endpoint. |
 | `path_style` | boolean | `false` | Address buckets as `host/bucket/key` rather than by virtual host. |
 
-A bucket whose name ends in `--x-s3` or `--xa-s3` is an S3 Express One
-Zone directory bucket. icetray reads it through the zonal endpoint its
-name encodes, signing with session credentials from `CreateSession` that
-the credentials above obtain, so the role needs `s3express:CreateSession`
-on the bucket. No configuration key turns this on.
+A bucket whose name ends in `--x-s3` is an S3 Express One Zone directory
+bucket, and one whose name ends in `--xa-s3` is an access point to one.
+icetray reads either through the zonal endpoint its name encodes, as
+`kv--usw2-az1--x-s3` encodes `usw2-az1`, in the `region` above, which
+must be the bucket's. It signs with session credentials from
+`CreateSession` that the credentials above obtain, so the role needs
+`s3express:CreateSession` on the bucket, or on the access point for a
+`--xa-s3` name. No configuration key turns this on. A name that holds no
+zone id is refused before any read, and so is every directory bucket and
+access point while `endpoint` is set, since its reads would go to the
+endpoint and its `CreateSession` to the zone.
 
 ### `[[storage.rewrite]]`
 

@@ -70,9 +70,15 @@ pub(crate) const PATH_SEPARATOR: char = '/';
 /// Hadoop-based writers record and reads the same as `s3://`.
 const S3_SCHEMES: [&str; 2] = ["s3://", "s3a://"];
 
-/// The bucket-name suffixes AWS reserves for directory buckets: `--x-s3`
-/// in an Availability Zone, `--xa-s3` in a Local Zone.
+/// The bucket-name suffixes AWS reserves for S3 Express One Zone:
+/// `--x-s3` for a directory bucket, in an Availability Zone or a Local
+/// Zone, and `--xa-s3` for an access point to one. Both are read the same
+/// way, through the zone the name encodes.
 const S3_EXPRESS_SUFFIXES: [&str; 2] = ["--x-s3", "--xa-s3"];
+
+/// What separates a directory bucket's name from its zone id, as in
+/// `kv--usw2-az1--x-s3`.
+const DIRECTORY_BUCKET_ZONE_SEPARATOR: &str = "--";
 
 /// The store name `object_store`'s own S3 errors carry, so an error from the
 /// credential bridge reads like one from the client it serves.
@@ -337,6 +343,21 @@ pub enum LocationFault {
         "names no object store; icetray reads s3://, s3a://, and file:// locations, so add a rewrite rule to one of them"
     )]
     NoStore,
+    /// An S3 directory bucket or access point whose name holds no zone id
+    /// before its suffix, as `kv--x-s3` does, so it names no zonal
+    /// endpoint.
+    #[error(
+        "is an s3 directory bucket or access point whose name holds no zone id; a directory bucket is named as kv--usw2-az1--x-s3 is"
+    )]
+    DirectoryBucketZone,
+    /// An S3 directory bucket or access point while `storage.s3.endpoint`
+    /// is set. icetray reads one through the zonal endpoint its name
+    /// encodes, and the endpoint would apply to its reads but not to the
+    /// `CreateSession` call that signs them.
+    #[error(
+        "is an s3 directory bucket or access point, which icetray reads through the zonal endpoint its name encodes, so storage.s3.endpoint must be unset"
+    )]
+    DirectoryBucketEndpoint,
 }
 
 /// A location no store serves, as storage tried to resolve it: after
@@ -460,6 +481,8 @@ impl Storage {
 
     /// The `scheme://authority/` prefix of `location` once rewritten, the
     /// rest of it, and the store that serves the prefix (`locate_loaded`).
+    /// A directory bucket no store can read is refused before any store is
+    /// looked up, a registered one included (`directory_bucket_fault`).
     fn resolve(&self, location: &str) -> Result<(String, String, Arc<dyn ObjectStore>)> {
         let location = self.rewrite(location);
         let unserved = |fault| Error::Location {
@@ -470,6 +493,11 @@ impl Storage {
             },
         };
         let (prefix, rest) = split_location(&location).map_err(unserved)?;
+        if let Some(fault) = s3_bucket(&prefix)
+            .and_then(|bucket| directory_bucket_fault(bucket, self.config.s3.as_ref()))
+        {
+            return Err(unserved(fault));
+        }
         let store = self
             .store_for(&prefix)?
             .ok_or_else(|| unserved(LocationFault::NoStore))?;
@@ -656,16 +684,25 @@ impl Storage {
             .transpose()
     }
 
-    /// An S3 client for one bucket. Endpoint, region, `allow_http`, and
-    /// path style come from `[storage.s3]`, or from its defaults when the
-    /// table is absent, so the addressing style does not depend on whether
-    /// the table is written; the region falls back to the SDK's when the
-    /// file names none. Credentials come from exactly one
+    /// An S3 client for one bucket (`s3_builder`).
+    fn s3_store(&self, bucket: &str) -> Result<Arc<dyn ObjectStore>> {
+        Ok(Arc::new(self.s3_builder(bucket).build()?))
+    }
+
+    /// The builder of an S3 client for one bucket. Endpoint, region,
+    /// `allow_http`, and path style come from `[storage.s3]`, or from its
+    /// defaults when the table is absent, so the addressing style does not
+    /// depend on whether the table is written; the region falls back to the
+    /// SDK's when the file names none. A directory bucket turns on S3
+    /// Express, whose client reads through the zonal endpoint the bucket's
+    /// name encodes and signs with `CreateSession` session credentials; the
+    /// location was refused before this if `storage.s3.endpoint` is set
+    /// (`directory_bucket_fault`). Credentials come from exactly one
     /// `CredentialSource`. Every request retries at most `max_retries`
     /// times and within `S3_RETRY_TIMEOUT`, each attempt connects within
     /// `connect_timeout` and ends within `S3_REQUEST_TIMEOUT`, so a wedged
     /// store fails a request instead of holding it.
-    fn s3_store(&self, bucket: &str) -> Result<Arc<dyn ObjectStore>> {
+    fn s3_builder(&self, bucket: &str) -> AmazonS3Builder {
         let default_s3 = S3Config::default();
         let s3 = self.config.s3.as_ref().unwrap_or(&default_s3);
         let source = self.credential_source();
@@ -699,7 +736,7 @@ impl Storage {
         if let Some(region) = region {
             builder = builder.with_region(region);
         }
-        builder = match source {
+        match source {
             CredentialSource::Static {
                 key_id,
                 secret_access_key,
@@ -708,8 +745,7 @@ impl Storage {
                 .with_secret_access_key(secret_access_key),
             CredentialSource::SdkChain(bridge) => builder.with_credentials(bridge),
             CredentialSource::Unsigned => builder.with_skip_signature(true),
-        };
-        Ok(Arc::new(builder.build()?))
+        }
     }
 
     /// The SDK's defaults, once loaded.
@@ -866,24 +902,47 @@ fn s3_bucket(prefix: &str) -> Option<&str> {
         .map(|authority| authority.trim_end_matches(PATH_SEPARATOR))
 }
 
-/// Whether `bucket` is an S3 directory bucket, whose requests go to the
-/// zonal endpoint its name encodes and sign with session credentials
-/// from `CreateSession`.
+/// Whether `bucket` is an S3 directory bucket or an access point to one,
+/// whose requests go to the zonal endpoint its name encodes and sign with
+/// session credentials from `CreateSession`.
 fn is_s3_express_bucket(bucket: &str) -> bool {
     S3_EXPRESS_SUFFIXES
         .iter()
         .any(|suffix| bucket.ends_with(suffix))
 }
 
-/// Why `location`, as given, names no store this process builds, or
-/// `None` when it names one: the check a configuration's locations get
-/// before any is read. Stores registered on a `Storage` are not consulted,
-/// since nothing in a configuration registers one.
-pub(crate) fn unbuildable(location: &str) -> Option<LocationFault> {
-    match split_location(location) {
-        Err(fault) => Some(fault),
-        Ok((prefix, _)) => (prefix != FILE_PREFIX && s3_bucket(&prefix).is_none())
-            .then_some(LocationFault::NoStore),
+/// Why no store this process builds reads `bucket` under `s3`, or `None`
+/// when one does: a directory bucket or access point must name its zone,
+/// as `name--zone--x-s3`, and is read through that zone's endpoint alone.
+fn directory_bucket_fault(bucket: &str, s3: Option<&S3Config>) -> Option<LocationFault> {
+    let base = S3_EXPRESS_SUFFIXES
+        .iter()
+        .find_map(|suffix| bucket.strip_suffix(suffix))?;
+    let named = base
+        .rsplit_once(DIRECTORY_BUCKET_ZONE_SEPARATOR)
+        .is_some_and(|(name, zone)| !name.is_empty() && !zone.is_empty());
+    if !named {
+        return Some(LocationFault::DirectoryBucketZone);
+    }
+    s3.and_then(|s3| s3.endpoint.as_ref())
+        .map(|_| LocationFault::DirectoryBucketEndpoint)
+}
+
+/// Why `location`, as given, names no store this process builds under
+/// `s3`, or `None` when it names one: the check a configuration's
+/// locations get before any is read. Stores registered on a `Storage` are
+/// not consulted, since nothing in a configuration registers one.
+pub(crate) fn unbuildable(location: &str, s3: Option<&S3Config>) -> Option<LocationFault> {
+    let (prefix, _) = match split_location(location) {
+        Err(fault) => return Some(fault),
+        Ok(split) => split,
+    };
+    if prefix == FILE_PREFIX {
+        return None;
+    }
+    match s3_bucket(&prefix) {
+        None => Some(LocationFault::NoStore),
+        Some(bucket) => directory_bucket_fault(bucket, s3),
     }
 }
 
@@ -1743,6 +1802,7 @@ mod tests {
 
     use futures::future::join_all;
     use futures::stream::BoxStream;
+    use object_store::aws::AmazonS3ConfigKey;
     use object_store::memory::InMemory;
     use object_store::throttle::{ThrottleConfig, ThrottledStore};
     use object_store::{
@@ -2292,16 +2352,33 @@ mod tests {
             "file:/data/x",
             "file://localhost/data/x",
             "/data/x",
+            "s3://kv--usw2-az1--x-s3/x",
         ] {
-            assert_eq!(unbuildable(location), None, "{location}");
+            assert_eq!(unbuildable(location, None), None, "{location}");
         }
         assert_eq!(
-            unbuildable("file:data/x"),
+            unbuildable("file:data/x", None),
             Some(LocationFault::FileRelative)
         );
-        assert_eq!(unbuildable("gs://bucket-a/x"), Some(LocationFault::NoStore));
-        assert_eq!(unbuildable(MEM_PREFIX), Some(LocationFault::NoStore));
-        assert_eq!(unbuildable("db/x"), Some(LocationFault::NotAbsolute));
+        assert_eq!(
+            unbuildable("gs://bucket-a/x", None),
+            Some(LocationFault::NoStore)
+        );
+        assert_eq!(unbuildable(MEM_PREFIX, None), Some(LocationFault::NoStore));
+        assert_eq!(unbuildable("db/x", None), Some(LocationFault::NotAbsolute));
+        assert_eq!(
+            unbuildable("s3://kv--x-s3/x", None),
+            Some(LocationFault::DirectoryBucketZone)
+        );
+        let endpoint = S3Config {
+            endpoint: Some("https://s3.example".to_string()),
+            ..S3Config::default()
+        };
+        assert_eq!(
+            unbuildable("s3://kv--usw2-az1--x-s3/x", Some(&endpoint)),
+            Some(LocationFault::DirectoryBucketEndpoint)
+        );
+        assert_eq!(unbuildable("s3://bucket-a/x", Some(&endpoint)), None);
     }
 
     #[test]
@@ -2453,65 +2530,101 @@ mod tests {
     }
 
     /// A storage signing S3 requests in us-west-2 with static keys, with
-    /// no endpoint override. Building a store sends nothing.
-    fn signed_s3_storage() -> Storage {
+    /// `endpoint` as `storage.s3.endpoint`. Building a store sends nothing.
+    fn signed_s3_storage(endpoint: Option<&str>) -> Storage {
         Storage::new(StorageConfig {
             s3: Some(S3Config {
                 region: Some("us-west-2".to_string()),
                 access_key_id: Some(TEST_KEY_ID.to_string()),
                 secret_access_key: Some(TEST_SECRET.to_string()),
+                endpoint: endpoint.map(str::to_string),
                 ..S3Config::default()
             }),
             ..StorageConfig::default()
         })
     }
 
-    /// A directory bucket's store targets the zonal endpoint its name
-    /// encodes and signs through a session provider. `object_store` shows
-    /// neither on its API, only in the store's `Debug`.
+    /// A directory bucket's client is built with S3 Express on, which
+    /// reads through the bucket's zonal endpoint, and a general purpose
+    /// bucket's with it off; neither sets an endpoint of its own.
     #[test]
-    fn test_directory_bucket_store_uses_the_zonal_endpoint_and_a_session() {
-        let located = signed_s3_storage()
-            .locate_loaded("s3://table--usw2-az1--x-s3/db/t")
-            .unwrap();
-        let store = format!("{:?}", located.store);
+    fn test_s3_builder_turns_on_s3_express_for_a_directory_bucket_alone() {
+        let storage = signed_s3_storage(None);
+        for (bucket, express) in [
+            ("kv--usw2-az1--x-s3", true),
+            ("kv--use1-az4--xa-s3", true),
+            (BUCKET, false),
+        ] {
+            let builder = storage.s3_builder(bucket);
+            assert_eq!(
+                builder.get_config_value(&AmazonS3ConfigKey::S3Express),
+                Some(express.to_string()),
+                "{bucket}"
+            );
+            assert_eq!(
+                builder.get_config_value(&AmazonS3ConfigKey::Endpoint),
+                None,
+                "{bucket}"
+            );
+        }
+    }
+
+    /// A directory bucket's or access point's location that names its zone
+    /// is not refused, and resolves to a store and a path like any other
+    /// bucket's.
+    #[test]
+    fn test_locate_builds_a_store_for_a_directory_bucket() {
+        let storage = signed_s3_storage(None);
+        for location in [
+            "s3://kv--usw2-az1--x-s3/db/t",
+            "s3://kv--usw2-az1--xa-s3/db/t",
+        ] {
+            let located = storage.locate_loaded(location).unwrap();
+            assert_eq!(located.path, Path::from("db/t"), "{location}");
+        }
+    }
+
+    /// A directory bucket is refused when its name holds no zone id, and
+    /// when `storage.s3.endpoint` is set, since its reads would go to the
+    /// endpoint and its `CreateSession` to the zone.
+    #[test]
+    fn test_locate_refuses_a_directory_bucket_it_cannot_reach() {
+        let refused = |endpoint, location: &str| {
+            locate_violation(signed_s3_storage(endpoint).locate_loaded(location))
+        };
+        for location in [
+            "s3://kv--x-s3/db/t",
+            "s3://--usw2-az1--x-s3/db/t",
+            "s3://kv----x-s3/db/t",
+            "s3://kv--xa-s3/db/t",
+        ] {
+            assert_eq!(
+                refused(None, location),
+                LocationError {
+                    location: location.to_string(),
+                    fault: LocationFault::DirectoryBucketZone,
+                },
+                "{location}"
+            );
+        }
+        for location in [
+            "s3://kv--usw2-az1--x-s3/db/t",
+            "s3://kv--usw2-az1--xa-s3/db/t",
+        ] {
+            assert_eq!(
+                refused(Some("https://s3.example"), location),
+                LocationError {
+                    location: location.to_string(),
+                    fault: LocationFault::DirectoryBucketEndpoint,
+                },
+                "{location}"
+            );
+        }
         assert!(
-            store.contains(
-                "https://table--usw2-az1--x-s3.s3express-usw2-az1.us-west-2.amazonaws.com"
-            ),
-            "{store}"
+            signed_s3_storage(Some("https://s3.example"))
+                .locate_loaded(&format!("s3://{BUCKET}/db/t"))
+                .is_ok()
         );
-        assert!(store.contains("session_provider: Some("), "{store}");
-    }
-
-    /// A general purpose bucket's store keeps the regional endpoint and
-    /// signs with the configured credentials alone.
-    #[test]
-    fn test_general_purpose_bucket_store_opens_no_session() {
-        let located = signed_s3_storage()
-            .locate_loaded(&format!("s3://{BUCKET}/db/t"))
-            .unwrap();
-        let store = format!("{:?}", located.store);
-        assert!(!store.contains("s3express"), "{store}");
-        assert!(store.contains("session_provider: None"), "{store}");
-    }
-
-    #[test]
-    fn test_locate_builds_s3_express_store_for_directory_bucket() {
-        let storage = Storage::new(StorageConfig {
-            s3: Some(S3Config {
-                region: Some("us-west-2".to_string()),
-                access_key_id: Some(TEST_KEY_ID.to_string()),
-                secret_access_key: Some(TEST_SECRET.to_string()),
-                ..S3Config::default()
-            }),
-            ..StorageConfig::default()
-        });
-        let located = storage
-            .locate_loaded("s3://table--usw2-az1--x-s3/db/t")
-            .unwrap();
-        assert_eq!(located.path, Path::from("db/t"));
-        assert!(storage.locate_loaded("s3://table--x-s3/db/t").is_err());
     }
 
     #[test]
