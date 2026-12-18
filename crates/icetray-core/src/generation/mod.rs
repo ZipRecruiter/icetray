@@ -389,7 +389,7 @@ impl Generation {
             }
             None => verify_groups(table, &members, &files, groups, &deletes).await?,
         };
-        let records = files.iter().map(|file| file.entry.records).sum();
+        let records = index::saturating_sum(files.iter().map(|file| file.entry.records));
         let delete_bytes = deletes
             .iter()
             .flatten()
@@ -4233,6 +4233,22 @@ mod tests {
             Row::Absent
         );
         check_present(&generation, &mem.store.storage, &held).await;
+    }
+
+    #[tokio::test]
+    async fn test_assemble_saturates_row_counts_whose_sum_passes_u64() {
+        let mem = Mem::new();
+        let manifest_long_max = u64::try_from(i64::MAX).unwrap();
+        let mut files = Vec::new();
+        for (name, from) in [("a", 0), ("b", KEYS_PER_FILE), ("c", 2 * KEYS_PER_FILE)] {
+            let keys = keys_from(from, KEYS_PER_FILE);
+            let file = mem.keyed(name, &keys, None, manifest::UNBUCKETED).await;
+            let mut file = Arc::into_inner(file).unwrap();
+            file.entry.records = manifest_long_max;
+            files.push(Arc::new(file));
+        }
+        let generation = assemble(files, layout(None)).await.unwrap();
+        assert_eq!(generation.records, u64::MAX);
     }
 
     #[tokio::test]
