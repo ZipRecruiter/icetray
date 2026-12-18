@@ -1,5 +1,10 @@
 # Keys
 
+> Updated 2026-12-18: the Iceberg specification defines no order for
+> uuid, and its implementations disagree, so this RFD now names the
+> order icetray uses, bytewise unsigned, and says which writers it
+> refuses.
+
 ## Problem
 
 A lookup hashes its key to a bucket, narrows to files by exact key range,
@@ -26,14 +31,20 @@ out unchanged; keys longer than a length cap are refused at load, and
 keys longer than a lower advice threshold draw advice.
 
 Comparison follows the type. Long keys compare numerically, string keys as
-their UTF-8 bytes, binary and `fixed` keys bytewise, and uuid keys in the
-order the Iceberg specification defines for that type. Uuid is its own type
-rather than sixteen opaque bytes because its order is the one a reader
-cannot assume. A library's natural ordering of a UUID need not be the
-ordering of its bytes, so the comparator is conformance-tested against the
-reference implementation and never inferred. Each file's exact key range
-and fence array (RFD 004 (Resident key-chunk index)) are built and searched
-under that order, which is the order the writer sorted by.
+their UTF-8 bytes, binary and `fixed` keys bytewise, and uuid keys
+bytewise unsigned over their sixteen big-endian bytes. The Iceberg
+specification defines no order for uuid, and its implementations
+disagree. iceberg-rust compares a uuid datum in that bytewise order, and
+Parquet writes a `UUID` column's statistics under it. Iceberg Java orders
+uuids as `java.util.UUID` does, comparing each 64-bit half as a signed
+long. icetray reads files and statistics through iceberg-rust and
+Parquet, so it takes their order. A file sorted under Java's comparator
+reads as unsorted and is refused (RFD 007 (Serving tiers)). Uuid is its
+own type rather than sixteen opaque bytes because its order is the one a
+reader cannot assume, so the comparator is conformance-tested against
+iceberg-rust's and Parquet's and never inferred. Each file's exact key
+range and fence array (RFD 004 (Resident key-chunk index)) are built and
+searched under that order, which is the order the writer sorted by.
 
 Routing hashes the key with the Iceberg bucket transform's murmur3,
 conformance-tested against the Iceberg library for every admitted type, so
@@ -70,8 +81,7 @@ consumer would otherwise write the same one.
 A UUID rendered as text instead of a uuid or binary column. Rejected
 because the same value costs a quarter more resident bytes per key as
 thirty-six characters than as sixteen bytes
-([key bytes by shape, results](../analysis/2026-09-10-key-bytes-by-shape.md#results)),
-and a text column cannot be ordered by the specification's uuid comparator.
+([key bytes by shape, results](../analysis/2026-09-10-key-bytes-by-shape.md#results)).
 
 No length cap. Rejected because resident bytes per key scale with key
 length
@@ -101,8 +111,8 @@ The caller owns its encoding. A delimiter-joined key whose fields contain
 the delimiter collides, and icetray cannot tell.
 
 Two order assumptions rest on the writer: that strings sort as UTF-8 bytes
-when keys are non-ASCII, and that a uuid column sorts by the uuid
-comparator
+when keys are non-ASCII, and that a uuid column sorts bytewise unsigned,
+as iceberg-rust's comparator does and Iceberg Java's does not
 ([prototype findings, what was not verified](../analysis/2026-09-10-prototype-findings.md#what-was-not-verified)).
 A writer that sorts either one another way produces files that read as
 unsorted, which is a refusal under RFD 007 (Serving tiers). A golden table

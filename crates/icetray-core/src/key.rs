@@ -35,8 +35,9 @@ pub enum KeyType {
     String,
     /// Iceberg `binary` or `fixed`: opaque bytes, compared bytewise.
     Binary,
-    /// Iceberg `uuid`: sixteen bytes, compared in the order the Iceberg
-    /// specification defines for the type, which is not assumed bytewise.
+    /// Iceberg `uuid`: sixteen bytes, compared bytewise unsigned, the order
+    /// iceberg-rust and Parquet give the type and Iceberg Java does not
+    /// (`Key`, RFD 008). The specification defines none.
     Uuid,
 }
 
