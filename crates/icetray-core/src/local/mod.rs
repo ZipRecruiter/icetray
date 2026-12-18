@@ -25,6 +25,7 @@ pub(crate) mod testing;
 
 use std::collections::HashSet;
 use std::fs::{self, File, Metadata};
+use std::hash::{BuildHasher as _, RandomState};
 use std::io::{self, Write as _};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -237,6 +238,11 @@ pub struct LocalDir {
     /// `retain` keeps these and deletes every other temporary file, so a
     /// sweep never removes a write in progress from under its writer.
     in_flight: Mutex<HashSet<PathBuf>>,
+    /// A random number drawn when the directory is opened, in every
+    /// temporary file name, so a later process the operating system gives
+    /// a dead one's id, as a container's first process always gets, never
+    /// names a file the dead one left.
+    temp_nonce: u64,
     /// The sequence number of the next temporary file name.
     next_temp: AtomicU64,
     /// The bytes every outstanding `Reservation` holds: disk-tier loads
@@ -262,6 +268,7 @@ impl LocalDir {
                 .then_some(config.page_cache_disk_bytes),
             stats,
             in_flight: Mutex::new(HashSet::new()),
+            temp_nonce: RandomState::new().hash_one(std::process::id()),
             next_temp: AtomicU64::new(0),
             reserved: Mutex::new(0),
         })
@@ -502,15 +509,17 @@ impl LocalDir {
 
     /// A temporary path beside `path` for one `write_chunks` call,
     /// registered in `in_flight` until the guard drops. The name carries the
-    /// process id and a sequence number, so two writers of one identity
-    /// never share a temporary file and a leftover of a dead process never
-    /// collides with a live write.
+    /// process id, `temp_nonce`, and a sequence number, so two writers of
+    /// one identity never share a temporary file and a leftover of a dead
+    /// process, whose id a later one may reuse, collides with a live write
+    /// only at odds of one in 2^64.
     fn begin_temp(&self, path: &Path) -> InFlight<'_> {
         let sequence = self.next_temp.fetch_add(1, Ordering::Relaxed);
         let mut name = path.as_os_str().to_owned();
         name.push(format!(
-            ".{}-{sequence}.{TEMP_EXTENSION}",
-            std::process::id()
+            ".{}-{:016x}-{sequence}.{TEMP_EXTENSION}",
+            std::process::id(),
+            self.temp_nonce
         ));
         let path = PathBuf::from(name);
         self.lock_in_flight().insert(path.clone());
@@ -1104,6 +1113,20 @@ mod tests {
         drop(first);
         drop(second);
         assert!(local.lock_in_flight().is_empty());
+    }
+
+    /// Two opens of one directory under one process id, as a process and a
+    /// later one the operating system gave the same id, each at its first
+    /// sequence number, name a chunk file's temporary file apart.
+    #[test]
+    fn test_begin_temp_names_differ_across_opens_under_one_process_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let (earlier, _) = open(dir.path());
+        let (later, _) = open(dir.path());
+        let path = chunk_file(&earlier);
+        let leftover = earlier.begin_temp(&path);
+        let fresh = later.begin_temp(&path);
+        assert_ne!(leftover.path, fresh.path);
     }
 
     #[test]
