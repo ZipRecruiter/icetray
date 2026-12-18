@@ -10,10 +10,11 @@
 //! at once. A `MultiGet` asks for at most `server.max_multi_get_values`
 //! values, its keys times the columns it names, whatever fields each names
 //! (RFD 022, RFD 024); a `MultiScan`'s bound, `server.max_multi_scan_values`,
-//! and a Scan's other checks against the table are core's (RFD 025). A Scan
-//! or `MultiScan` response is measured as the message that would be sent,
-//! and one above `server.max_scan_bytes` is refused with no rows
-//! (`scan_within_bound`, `multi_scan_within_bound`).
+//! and a Scan's other checks against the table are core's (RFD 025). Every
+//! lookup response is measured as the message that would be sent, and one
+//! above `server.max_response_bytes` is refused with no value or row
+//! (`get_within_bound`, `multi_get_within_bound`, `scan_within_bound`,
+//! `multi_scan_within_bound`).
 //!
 //! `Get`, `MultiGet`, `Scan`, and `MultiScan` check a request in one order,
 //! each step as far as it applies to the call, and answer the first fault
@@ -185,9 +186,9 @@ fn ready_key_type(table: &Table) -> Result<KeyType, Status> {
     table.key_type().map_err(|error| status_from(&error))
 }
 
-/// A scan's response as measured against `server.max_scan_bytes`: sent, with
-/// its size recorded, or refused as `Error::ResponseTooLarge` with every key
-/// read counted an error (`ScanReceipt`).
+/// A scan's response as measured against `server.max_response_bytes`: sent,
+/// with its size recorded, or refused as `Error::ResponseTooLarge` with every
+/// key read counted an error (`ScanReceipt`).
 fn settle<R>(
     receipt: ScanReceipt,
     measured: Result<(R, usize), Oversize>,
@@ -337,8 +338,9 @@ fn scan_bounds_from_wire(
     })
 }
 
-/// The field number of `ScanResponse.rows` and of `MultiScanResponse.results`,
-/// the repeated field each response is mostly made of.
+/// The field number of `ScanResponse.rows`, `MultiGetResponse.results`, and
+/// `MultiScanResponse.results`, the repeated field each response is mostly
+/// made of.
 const REPEATED_FIELD_TAG: u32 = 1;
 
 /// The field number of `ScanResponse.next`.
@@ -400,6 +402,47 @@ fn scan_within_bound(
         bytes,
         bound,
         fits: Fits::Rows(fitting_prefix(rows, fixed.encoded_len(), bound, next_of)),
+    })
+}
+
+/// A `Get` response, or its refusal when it encodes to more than `bound`
+/// bytes. It answers one key, so nothing smaller answers the same call.
+fn get_within_bound(response: GetResponse, bound: usize) -> Result<GetResponse, Oversize> {
+    let bytes = response.encoded_len();
+    if bytes <= bound {
+        return Ok(response);
+    }
+    Err(Oversize {
+        bytes,
+        bound,
+        fits: Fits::Nothing,
+    })
+}
+
+/// A `MultiGet` response, or its refusal when it encodes to more than
+/// `bound` bytes, `Oversize` counting the leading keys' results that would
+/// fit.
+fn multi_get_within_bound(
+    response: MultiGetResponse,
+    bound: usize,
+) -> Result<MultiGetResponse, Oversize> {
+    let bytes = response.encoded_len();
+    if bytes <= bound {
+        return Ok(response);
+    }
+    let fixed = MultiGetResponse {
+        results: Vec::new(),
+        snapshot_id: response.snapshot_id,
+    };
+    Err(Oversize {
+        bytes,
+        bound,
+        fits: Fits::Keys(fitting_prefix(
+            &response.results,
+            fixed.encoded_len(),
+            bound,
+            |_| Some(0),
+        )),
     })
 }
 
@@ -522,8 +565,8 @@ async fn within<T>(
 /// request, and a call of the wrong kind for the table (RFD 025), is
 /// `INVALID_ARGUMENT`; a value a field list trims that is not the protobuf
 /// its column declares is `FAILED_PRECONDITION`, which a retry meets again
-/// (RFD 024), as is a Scan or `MultiScan` response above
-/// `server.max_scan_bytes` (RFD 025); a page fetch that ran past
+/// (RFD 024), as is a lookup response above `server.max_response_bytes`
+/// (RFD 025); a page fetch that ran past
 /// `server.get_deadline`, or a Scan's span GET past `server.scan_deadline`,
 /// is `DEADLINE_EXCEEDED`, the code the call's own deadline answers: a
 /// call's deadline and its fetch's pass moments apart, and the call answers
@@ -694,7 +737,7 @@ fn key_type_wire(key_type: KeyType) -> v1::KeyType {
 }
 
 /// `Get` of `key` reading `columns` from `table`, whose request has been
-/// checked.
+/// checked, refused above `server.max_response_bytes`.
 async fn lookup(
     table: &Table,
     key: &Key,
@@ -705,11 +748,14 @@ async fn lookup(
         .await
         .map_err(|error| status_from(&error))?;
     let (presence, values) = row_wire(lookup.row);
-    Ok(Response::new(GetResponse {
+    let response = GetResponse {
         presence: i32::from(presence),
         values,
         snapshot_id: lookup.snapshot_id.0,
-    }))
+    };
+    get_within_bound(response, table.max_response_bytes())
+        .map(Response::new)
+        .map_err(|oversize| too_large(table, oversize))
 }
 
 /// `MultiGet` of `keys` reading `columns` from `table`, whose request has
@@ -734,10 +780,22 @@ async fn lookup_batch(
             }
         })
         .collect();
-    Ok(Response::new(MultiGetResponse {
+    let response = MultiGetResponse {
         results,
         snapshot_id: lookup.snapshot_id.0,
-    }))
+    };
+    multi_get_within_bound(response, table.max_response_bytes())
+        .map(Response::new)
+        .map_err(|oversize| too_large(table, oversize))
+}
+
+/// A `Get` or `MultiGet` response's refusal as a status: its lookups ran
+/// and were counted as they completed, and the response is never sent.
+fn too_large(table: &Table, oversize: Oversize) -> Status {
+    status_from(&Error::ResponseTooLarge {
+        table: table.name().to_string(),
+        oversize,
+    })
 }
 
 /// `Scan` of `key` reading `columns` from `table` under `bounds`, whose
@@ -754,7 +812,7 @@ async fn scan_rows(
         .map_err(|error| status_from(&error))?;
     settle(
         receipt,
-        scan_within_bound(lookup, bounds.direction, table.max_scan_bytes()),
+        scan_within_bound(lookup, bounds.direction, table.max_response_bytes()),
     )
 }
 
@@ -772,7 +830,7 @@ async fn scan_batch(
         .map_err(|error| status_from(&error))?;
     settle(
         receipt,
-        multi_scan_within_bound(lookup, table.max_scan_bytes()),
+        multi_scan_within_bound(lookup, table.max_response_bytes()),
     )
 }
 
@@ -903,7 +961,7 @@ impl Service {
         let table = table(&tables, &request.table)?;
         let generation = table.serving().map_err(|error| status_from(&error))?;
         let entry = table.config();
-        let limits = entry.scan_limits(table.max_scan_bytes(), table.max_multi_scan_values());
+        let limits = entry.scan_limits(table.max_response_bytes(), table.max_multi_scan_values());
         let order = generation.layout.order.as_ref();
         let (order_type, order_width) = order.map_or((v1::OrderType::Unspecified, 0), |order| {
             order_type_wire(order.order_type)
@@ -926,7 +984,7 @@ impl Service {
             max_scan_rows: limits.map_or(0, |limits| limits.max_scan_rows),
             max_multi_scan_values: limits
                 .map_or(0, |limits| approx::count(limits.max_multi_scan_values)),
-            max_scan_bytes: limits.map_or(0, |limits| approx::count(limits.max_scan_bytes)),
+            max_response_bytes: approx::count(table.max_response_bytes()),
         }))
     }
 }
@@ -1918,6 +1976,78 @@ mod tests {
         };
         let refused = scan_within_bound(lookup, Direction::NewestFirst, two).unwrap_err();
         assert_eq!(refused.fits, Fits::Rows(2));
+    }
+
+    /// A `Get` response is sent at the bound and refused a byte under it,
+    /// with nothing that would fit.
+    #[test]
+    fn test_get_within_bound_sends_at_the_bound_and_refuses_one_byte_over() {
+        let response = GetResponse {
+            presence: i32::from(v1::Presence::Present),
+            values: vec![ColumnValue {
+                kind: Some(column_value::Kind::Value(Bytes::from_static(b"value"))),
+            }],
+            snapshot_id: SAMPLE_SNAPSHOT,
+        };
+        let size = response.encoded_len();
+        assert_eq!(get_within_bound(response.clone(), size).unwrap(), response);
+        assert_eq!(
+            get_within_bound(response, size - 1).unwrap_err(),
+            Oversize {
+                bytes: size,
+                bound: size - 1,
+                fits: Fits::Nothing,
+            }
+        );
+    }
+
+    /// A `MultiGet` response counts the leading keys' results that would
+    /// fit, an absent key's result counting as any other, and is sent at
+    /// the bound.
+    #[test]
+    fn test_multi_get_within_bound_counts_the_leading_results_that_fit() {
+        let value_lengths = [Some(3), None, Some(40), Some(3)];
+        let hit = |length: Option<usize>| Hit {
+            presence: i32::from(match length {
+                Some(_) => v1::Presence::Present,
+                None => v1::Presence::Absent,
+            }),
+            values: length
+                .map(|length| ColumnValue {
+                    kind: Some(column_value::Kind::Value(Bytes::from(vec![0; length]))),
+                })
+                .into_iter()
+                .collect(),
+        };
+        let response = |keys: usize| MultiGetResponse {
+            results: value_lengths[..keys]
+                .iter()
+                .map(|&length| hit(length))
+                .collect(),
+            snapshot_id: SAMPLE_SNAPSHOT,
+        };
+        let all = value_lengths.len();
+        let size = response(all).encoded_len();
+        assert_eq!(
+            multi_get_within_bound(response(all), size).unwrap(),
+            response(all)
+        );
+
+        for keys in 0..all {
+            let fits = response(keys).encoded_len();
+            let over = response(keys + 1).encoded_len();
+            for bound in [fits, over - 1] {
+                assert_eq!(
+                    multi_get_within_bound(response(all), bound).unwrap_err(),
+                    Oversize {
+                        bytes: size,
+                        bound,
+                        fits: Fits::Keys(keys),
+                    },
+                    "bound {bound}"
+                );
+            }
+        }
     }
 
     /// A `MultiScan` response reports the leading results that fit, a key

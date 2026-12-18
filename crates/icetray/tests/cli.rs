@@ -626,7 +626,7 @@ const CONFIGURED_SCAN_ROWS: u32 = 50;
 /// the default, and at least twice `CONFIGURED_SCAN_ROWS`.
 const CONFIGURED_MULTI_SCAN_VALUES: usize = 600;
 
-/// The `server.max_scan_bytes` the info test configures: 1 MiB, below the
+/// The `server.max_response_bytes` the info test configures: 1 MiB, below the
 /// default.
 const CONFIGURED_SCAN_BYTES: usize = 1024 * 1024;
 
@@ -751,7 +751,10 @@ async fn test_doctor_reports_an_ordered_table_s_order_facts() -> TestResult {
         order["max_multi_scan_values"],
         Json::from(server.max_multi_scan_values)
     );
-    assert_eq!(order["max_scan_bytes"], Json::from(server.max_scan_bytes));
+    assert_eq!(
+        order["max_response_bytes"],
+        Json::from(server.max_response_bytes)
+    );
     assert_eq!(order["longest_run"], Json::from(ORDER_ROWS_PER_KEY));
     let files: Vec<&Json> = report
         .iter()
@@ -973,13 +976,13 @@ async fn test_doctor_does_not_warn_of_a_string_order() -> TestResult {
 
 /// `info` reports the order column, its type, the configured
 /// `max_scan_rows`, `server.max_multi_scan_values`, and
-/// `server.max_scan_bytes`, as `TableInfo` does, and the longest run.
+/// `server.max_response_bytes`, as `TableInfo` does, and the longest run.
 #[tokio::test]
 async fn test_info_reports_the_order_column() -> TestResult {
     let dir = tempfile::tempdir()?;
     let fixture = local_fixture(dir.path(), ordered_spec("events_info", ORDER_STEP)).await?;
     let server = format!(
-        "[server]\nmax_multi_scan_values = {CONFIGURED_MULTI_SCAN_VALUES}\nmax_scan_bytes = {CONFIGURED_SCAN_BYTES}\n"
+        "[server]\nmax_multi_scan_values = {CONFIGURED_MULTI_SCAN_VALUES}\nmax_response_bytes = {CONFIGURED_SCAN_BYTES}\n"
     );
     let config = write_file(
         dir.path(),
@@ -1001,7 +1004,10 @@ async fn test_info_reports_the_order_column() -> TestResult {
         order["max_multi_scan_values"],
         Json::from(CONFIGURED_MULTI_SCAN_VALUES)
     );
-    assert_eq!(order["max_scan_bytes"], Json::from(CONFIGURED_SCAN_BYTES));
+    assert_eq!(
+        order["max_response_bytes"],
+        Json::from(CONFIGURED_SCAN_BYTES)
+    );
     assert_eq!(order["longest_run"], Json::from(ORDER_ROWS_PER_KEY));
     Ok(())
 }

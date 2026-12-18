@@ -35,6 +35,10 @@
 > row cache beside one reading pages alone must set `row_cache_share`
 > (RFD 028).
 
+> Updated 2026-12-18: `server.max_scan_bytes` is renamed
+> `server.max_response_bytes`, since it bounds a Get or MultiGet response
+> as well. See RFD 025.
+
 ## Problem
 
 icetray owns the format of three kinds of bytes: configuration a person

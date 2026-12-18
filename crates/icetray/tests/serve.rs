@@ -4223,17 +4223,62 @@ fn model_wire_rows(rows: ScanRows) -> Vec<v1::ScanRow> {
     rows.into_iter()
         .map(|(order, values)| v1::ScanRow {
             order: Some(wire_order(order)),
-            values: values
-                .into_iter()
-                .map(|value| v1::ColumnValue {
-                    kind: Some(match value {
-                        Some(bytes) => v1::column_value::Kind::Value(bytes.into()),
-                        None => v1::column_value::Kind::NullValue(v1::NullValue {}),
-                    }),
-                })
-                .collect(),
+            values: values.into_iter().map(model_wire_value).collect(),
         })
         .collect()
+}
+
+/// A value of the fixture model as the server sends it, `None` a null.
+fn model_wire_value(value: Option<Vec<u8>>) -> v1::ColumnValue {
+    v1::ColumnValue {
+        kind: Some(match value {
+            Some(bytes) => v1::column_value::Kind::Value(bytes.into()),
+            None => v1::column_value::Kind::NullValue(v1::NullValue {}),
+        }),
+    }
+}
+
+/// The response the model says a `Get` of `key`, present in `fixture`,
+/// naming `VALUE_COLUMN` answers.
+fn model_get_response(fixture: &Fixture, key: &Key) -> GetResponse {
+    GetResponse {
+        presence: i32::from(v1::Presence::Present),
+        values: vec![model_wire_value(fixture.value(key))],
+        snapshot_id: fixture.snapshot_id().expect("a committed table"),
+    }
+}
+
+/// The response the model says a `MultiGet` naming `VALUE_COLUMN` answers
+/// for the keys `present` in `fixture` followed by the keys `absent` from
+/// it.
+fn model_multi_get_response(
+    fixture: &Fixture,
+    present: &[Key],
+    absent: &[Key],
+) -> MultiGetResponse {
+    let found = present.iter().map(|key| v1::Hit {
+        presence: i32::from(v1::Presence::Present),
+        values: vec![model_wire_value(fixture.value(key))],
+    });
+    let missing = absent.iter().map(|_| v1::Hit {
+        presence: i32::from(v1::Presence::Absent),
+        values: Vec::new(),
+    });
+    MultiGetResponse {
+        results: found.chain(missing).collect(),
+        snapshot_id: fixture.snapshot_id().expect("a committed table"),
+    }
+}
+
+/// `call` answered `OK` when `over` is zero and `FAILED_PRECONDITION`, not
+/// `OK`, when it is one, in `requests_total` between `earlier` and `later`.
+fn assert_bound_answered(earlier: &str, later: &str, over: usize, call: Call) {
+    if over == 0 {
+        assert_counted(earlier, later, call, Code::Ok, 1);
+    } else {
+        assert_counted(earlier, later, call, Code::FailedPrecondition, 1);
+        assert_counted(earlier, later, call, Code::Ok, 0);
+    }
 }
 
 /// The response the model says a Scan of `key` in `fixture` answers under
@@ -4329,17 +4374,11 @@ fn assert_bound_counted(
         approx::gauge_len(size).to_bits(),
         "over {over}: the size of the response, sent or refused"
     );
-    if over == 0 {
-        assert_scans_counted(earlier, later, sent);
-        assert_counted(earlier, later, call, Code::Ok, 1);
-    } else {
-        assert_scans_counted(earlier, later, refused);
-        assert_counted(earlier, later, call, Code::FailedPrecondition, 1);
-        assert_counted(earlier, later, call, Code::Ok, 0);
-    }
+    assert_scans_counted(earlier, later, if over == 0 { sent } else { refused });
+    assert_bound_answered(earlier, later, over, call);
 }
 
-/// A Scan whose response encodes to exactly `server.max_scan_bytes` is
+/// A Scan whose response encodes to exactly `server.max_response_bytes` is
 /// sent, and one a single byte over is `FAILED_PRECONDITION` with no rows:
 /// the call counts as an `error` in `scans_total` and not as `rows`, the
 /// response's size is recorded either way, and the code is counted in
@@ -4353,7 +4392,7 @@ async fn test_scan_response_at_the_bound_is_sent_and_one_byte_over_is_refused() 
         let mut stack = Stack::ready_ordered_with(async |setup| {
             let key = setup.fixtures[1].key(ORDERED_IDS.start);
             size = model_scan_response(&setup.fixtures[1], &key).encoded_len();
-            setup.config.server.max_scan_bytes = size - over;
+            setup.config.server.max_response_bytes = size - over;
             Ok(())
         })
         .await?;
@@ -4377,7 +4416,7 @@ async fn test_scan_response_at_the_bound_is_sent_and_one_byte_over_is_refused() 
 }
 
 /// A `MultiScan` is held to the bound as a whole: a response of exactly
-/// `server.max_scan_bytes` is sent, and one byte over is
+/// `server.max_response_bytes` is sent, and one byte over is
 /// `FAILED_PRECONDITION` with no results, each distinct key it read counted
 /// as an `error` in `scans_total`, a key listed twice once.
 #[tokio::test(flavor = "multi_thread")]
@@ -4395,7 +4434,7 @@ async fn test_multi_scan_response_at_the_bound_is_sent_and_one_byte_over_is_refu
         let mut stack = Stack::ready_ordered_with(async |setup| {
             let keys = keys_of(&setup.fixtures[1]);
             size = model_multi_scan_response(&setup.fixtures[1], &keys).encoded_len();
-            setup.config.server.max_scan_bytes = size - over;
+            setup.config.server.max_response_bytes = size - over;
             Ok(())
         })
         .await?;
@@ -4418,9 +4457,93 @@ async fn test_multi_scan_response_at_the_bound_is_sent_and_one_byte_over_is_refu
     Ok(())
 }
 
+/// A `Get` whose response encodes to exactly `server.max_response_bytes` is
+/// sent, and one a single byte over is `FAILED_PRECONDITION`, counted in
+/// `requests_total`.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_get_response_at_the_bound_is_sent_and_one_byte_over_is_refused() -> TestResult {
+    let _serial = SERIAL.lock().await;
+    for over in [0, 1] {
+        let mut size = 0;
+        let mut stack = Stack::start_with(
+            vec![FixtureSpec::small(TABLE, KeyType::Long)],
+            async |setup| {
+                let key = setup.fixtures[0].key(SAMPLE[0]);
+                size = model_get_response(&setup.fixtures[0], &key).encoded_len();
+                setup.config.server.max_response_bytes = size - over;
+                Ok(())
+            },
+        )
+        .await?;
+        stack.serving.ready().await;
+        let key = stack.fixtures[0].key(SAMPLE[0]);
+        let before = stack.scrape().await?;
+        let answered = stack.get(TABLE, Some(wire_key(&key))).await;
+        let after = stack.scrape().await?;
+
+        assert_bound_answered(&before, &after, over, Call::Get);
+        if over == 0 {
+            let response = answered?;
+            assert_eq!(response, model_get_response(&stack.fixtures[0], &key));
+            assert_eq!(response.encoded_len(), size);
+        } else {
+            assert_eq!(code_of(answered), Code::FailedPrecondition);
+        }
+    }
+    Ok(())
+}
+
+/// A `MultiGet` is held to the bound as a whole, as a `MultiScan` is: a
+/// response of exactly `server.max_response_bytes` is sent, and one byte
+/// over is `FAILED_PRECONDITION` with no results, counted in
+/// `requests_total`.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_multi_get_response_at_the_bound_is_sent_and_one_byte_over_is_refused() -> TestResult {
+    let _serial = SERIAL.lock().await;
+    for over in [0, 1] {
+        let keys_of = |fixture: &Fixture| {
+            let present = fixture.keys_at(&SAMPLE[..BATCH_IDS]);
+            let absent = vec![fixture.absent_near(SAMPLE[0])];
+            (present, absent)
+        };
+        let mut size = 0;
+        let mut stack = Stack::start_with(
+            vec![FixtureSpec::small(TABLE, KeyType::Long)],
+            async |setup| {
+                let (present, absent) = keys_of(&setup.fixtures[0]);
+                size =
+                    model_multi_get_response(&setup.fixtures[0], &present, &absent).encoded_len();
+                setup.config.server.max_response_bytes = size - over;
+                Ok(())
+            },
+        )
+        .await?;
+        stack.serving.ready().await;
+        let (present, absent) = keys_of(&stack.fixtures[0]);
+        let keys: Vec<Key> = present.iter().chain(&absent).cloned().collect();
+        let before = stack.scrape().await?;
+        let answered = stack.multi_get(TABLE, &keys).await;
+        let after = stack.scrape().await?;
+
+        assert_bound_answered(&before, &after, over, Call::MultiGet);
+        if over == 0 {
+            let response = answered?;
+            assert_eq!(
+                response,
+                model_multi_get_response(&stack.fixtures[0], &present, &absent)
+            );
+            assert_eq!(response.encoded_len(), size);
+        } else {
+            assert_eq!(code_of(answered), Code::FailedPrecondition);
+        }
+    }
+    Ok(())
+}
+
 /// `TableInfo` of an ordered table names its order column and type, the
-/// width of a fixed one, `max_scan_rows`, `max_multi_scan_values`, and
-/// `max_scan_bytes`; of a key-value table it leaves those unset.
+/// width of a fixed one, `max_scan_rows`, and `max_multi_scan_values`; of a
+/// key-value table it leaves those unset. Every table reports
+/// `max_response_bytes`, which holds every lookup call.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_table_info_reports_the_order_column_and_max_scan_rows() -> TestResult {
     /// The width of the second ordered table's `fixed` order column.
@@ -4459,8 +4582,8 @@ async fn test_table_info_reports_the_order_column_and_max_scan_rows() -> TestRes
         approx::count(ServerConfig::default().max_multi_scan_values)
     );
     assert_eq!(
-        info.max_scan_bytes,
-        approx::count(ServerConfig::default().max_scan_bytes)
+        info.max_response_bytes,
+        approx::count(ServerConfig::default().max_response_bytes)
     );
 
     let info = stack.table_info(FIXED_TABLE).await?;
@@ -4478,6 +4601,10 @@ async fn test_table_info_reports_the_order_column_and_max_scan_rows() -> TestRes
         info.max_multi_scan_values, 0,
         "a key-value table is not scanned"
     );
-    assert_eq!(info.max_scan_bytes, 0, "a key-value table is not scanned");
+    assert_eq!(
+        info.max_response_bytes,
+        approx::count(ServerConfig::default().max_response_bytes),
+        "a key-value table's Get and MultiGet are held to it"
+    );
     Ok(())
 }

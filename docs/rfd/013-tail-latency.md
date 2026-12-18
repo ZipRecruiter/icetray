@@ -26,6 +26,9 @@
 > its pages, and enters the window with its whole elapsed time. See RFD
 > 025.
 
+> Updated 2026-12-18: the in-flight bound counts requests, not their
+> size, and the server decodes a request before it admits it.
+
 ## Problem
 
 A cold hit costs one GET per value column it names, and the latency of
@@ -111,9 +114,14 @@ more GETs open whatever its keys and columns, each with at most one
 hedge beside it. A live lookup expects well under 200 ms, so a deadline
 of seconds is already a failure, and the refusals keep a wedged store
 from piling up requests until the process runs out of memory. The cap
-counts requests, and a page GET can outlast the request that started it
-by at most one `Get` deadline: the request was open when the fetch
-began, and the fetch ends one deadline after that.
+counts requests, not their size, and a page GET can outlast the request
+that started it by at most one `Get` deadline: the request was open when
+the fetch began, and the fetch ends one deadline after that. The server
+decodes a request before it admits it, so a refused request has still
+held its message, up to the 4 MiB receive limit on a request, while it
+was decoded. Admitting a request before decoding it would check the
+bound before the request's own faults, against the order RFD 010 gives,
+and would let a slow sender hold a slot while its message arrives.
 
 The background path, loads and refreshes, is patient but bounded. A
 catalog call has `storage.catalog_timeout`, a first load

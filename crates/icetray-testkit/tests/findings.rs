@@ -143,7 +143,7 @@ fn diagnose_scanned(served: &verify::Served) -> TableReport {
         served.table.config().lookups(),
         &ValueFormat::opaque,
         served.table.config().scan_limits(
-            ServerConfig::default().max_scan_bytes,
+            ServerConfig::default().max_response_bytes,
             ServerConfig::default().max_multi_scan_values,
         ),
     )
@@ -1268,7 +1268,7 @@ async fn test_long_runs_is_advice_above_one_thousand_rows() -> Result<()> {
 
 /// Bytes per value of the large-run fixture: `RUN_ROWS_ADVICE` rows of
 /// them, incompressible, are a fifth over the default
-/// `server.max_scan_bytes`.
+/// `server.max_response_bytes`.
 const LARGE_RUN_VALUE_BYTES: usize = 5_000;
 
 /// Rows per page of the large-run fixture: small enough that a value page
@@ -1276,7 +1276,8 @@ const LARGE_RUN_VALUE_BYTES: usize = 5_000;
 /// code it is designed for.
 const LARGE_RUN_PAGE_ROWS: usize = 100;
 
-/// One mebibyte, the lowered `server.max_scan_bytes` of the large-run cases.
+/// One mebibyte, the lowered `server.max_response_bytes` of the large-run
+/// cases.
 const MIB: usize = 1024 * 1024;
 
 /// A limit a tenth of the default `max_scan_rows`: its 100 rows of
@@ -1290,7 +1291,7 @@ const MIDDLE_LIMIT: u32 = 3 * SMALL_LIMIT;
 
 /// A file where `max_scan_rows` rows of the configured value columns, at
 /// the footer's uncompressed bytes per row, would exceed
-/// `server.max_scan_bytes` is advice: a Scan at the full limit is refused.
+/// `server.max_response_bytes` is advice: a Scan at the full limit is refused.
 /// Raising the bound or lowering the limit past what the fixture's rows
 /// come to clears it, and lowering the bound brings it back.
 #[tokio::test]
@@ -1306,7 +1307,7 @@ async fn test_large_runs_is_advice_above_the_scan_byte_bound() -> Result<()> {
     };
     let (_fixture, served) = write_and_serve(&catalog, spec).await?;
     let generation = served.current();
-    let default_bound = ServerConfig::default().max_scan_bytes;
+    let default_bound = ServerConfig::default().max_response_bytes;
     // Past the 5 MB the fixture's 1,000 rows of values come to.
     let raised_bound = 2 * default_bound;
     let cases = [
@@ -1316,14 +1317,14 @@ async fn test_large_runs_is_advice_above_the_scan_byte_bound() -> Result<()> {
         (MIDDLE_LIMIT, MIB, true),
         (SMALL_LIMIT, MIB, false),
     ];
-    for (max_scan_rows, max_scan_bytes, advised) in cases {
+    for (max_scan_rows, max_response_bytes, advised) in cases {
         let report = diagnose(
             &generation,
             Level::Optimal,
             &ValueFormat::opaque,
             Some(ScanLimits {
                 max_scan_rows,
-                max_scan_bytes,
+                max_response_bytes,
                 max_multi_scan_values: ServerConfig::default().max_multi_scan_values,
             }),
         );
@@ -1332,7 +1333,7 @@ async fn test_large_runs_is_advice_above_the_scan_byte_bound() -> Result<()> {
             .iter()
             .filter(|finding| finding.code() == FindingCode::LargeRuns)
             .count();
-        let case = format!("{max_scan_rows} rows, {max_scan_bytes} bytes");
+        let case = format!("{max_scan_rows} rows, {max_response_bytes} bytes");
         if advised {
             assert_codes(&report, &[], &[FindingCode::LargeRuns]);
             assert_eq!(drawn, report.files.len(), "every file draws it: {case}");

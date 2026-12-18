@@ -38,6 +38,12 @@
 > MultiScan's limit of 0 is a fault of the request alone, answered
 > whatever its table. See RFD 025.
 
+> Updated 2026-12-18: `server.max_response_bytes`, formerly
+> `server.max_scan_bytes`, bounds a Get or MultiGet response as well as
+> a Scan or MultiScan one, a refused MultiGet naming the leading keys'
+> results that fit, and TableInfo reports it for every table. See RFD
+> 025.
+
 ## Problem
 
 icetray answers get-by-key lookups for programs written in more than one
@@ -118,13 +124,13 @@ column declares fails the same way on every attempt, so the caller stops
 naming fields of that column or waits for the table to be rewritten
 rather than retrying.
 
-TableInfo reports the snapshot id, bucket count, file count, row count, key
-type, resident index bytes, and the table's value columns in name order,
-each with its type, a `fixed` column's width, and its format, and for an
-ordered table its order column, the column's type and a `fixed` width,
-`max_scan_rows`, `max_multi_scan_values`, and `max_scan_bytes`. The key
-type, each column's type, its format, and the order type are enums, so
-clients switch on them.
+TableInfo reports the snapshot id, bucket count, file count, row count,
+key type, resident index bytes, `max_response_bytes`, and the table's
+value columns in name order, each with its type, a `fixed` column's
+width, and its format, and for an ordered table its order column, the
+column's type and a `fixed` width, `max_scan_rows`, and
+`max_multi_scan_values`. The key type, each column's type, its format,
+and the order type are enums, so clients switch on them.
 
 Field comments in the proto describe what a caller can rely on and leave
 the server's internal structures out.
@@ -180,10 +186,10 @@ question ([prototype findings, what was not
 verified](../analysis/2026-09-10-prototype-findings.md#what-was-not-verified)),
 and its answer may move the limit.
 
-A Scan or MultiScan response that would encode to more than
-`server.max_scan_bytes`, 4 MiB by default and a gRPC client's default
-limit on a message it receives, is `FAILED_PRECONDITION`, and the server
-sends none of its rows (RFD 025).
+A Get, MultiGet, Scan, or MultiScan response that would encode to more
+than `server.max_response_bytes`, 4 MiB by default and a gRPC client's
+default limit on a message it receives, is `FAILED_PRECONDITION`, and
+the server sends none of its values or rows (RFD 025).
 
 A whole-batch failure, of a MultiGet or a MultiScan, discards the keys
 that were answered, which costs the fan-out pattern in archetype A a

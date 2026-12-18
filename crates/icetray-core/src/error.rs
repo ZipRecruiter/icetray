@@ -20,7 +20,8 @@ use crate::local::LocalFault;
 use crate::manifest::ColumnRequestFault;
 use crate::order::{OrderType, OrderValue};
 use crate::projection::Malformed;
-use crate::scan::{Oversize, ScanRequestFault};
+use crate::response::Oversize;
+use crate::scan::ScanRequestFault;
 use crate::storage::LocationError;
 use crate::table::TableKind;
 
@@ -105,10 +106,10 @@ pub enum Error {
         /// What is wrong with the request.
         fault: ScanRequestFault,
     },
-    /// A Scan or `MultiScan` response above `server.max_scan_bytes` (RFD
-    /// 025, Limits). The rows were read and none is returned; the same
-    /// request meets it again until the caller lowers its limit or the
-    /// owner raises the bound.
+    /// A lookup response above `server.max_response_bytes` (RFD 025,
+    /// Limits). The values or rows were read and none is returned; the same
+    /// request meets it again until the caller asks for less or the owner
+    /// raises the bound.
     #[error("table {table}: {oversize}")]
     ResponseTooLarge {
         /// The table's configured name.
@@ -1954,10 +1955,10 @@ mod tests {
             (
                 Error::ResponseTooLarge {
                     table: TABLE.to_string(),
-                    oversize: crate::scan::Oversize {
+                    oversize: crate::response::Oversize {
                         bytes: 2,
                         bound: 1,
-                        fits: crate::scan::Fits::Rows(0),
+                        fits: crate::response::Fits::Rows(0),
                     },
                 },
                 "response_too_large",

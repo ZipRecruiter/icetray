@@ -41,8 +41,9 @@ use crate::manifest::{CheckedReads, ColumnRead, Selection, TableLayout, check_co
 use crate::metric::{self, LookupResult, ScanResult, Temperature};
 use crate::order::{OrderValue, ScanBounds};
 use crate::projection;
+use crate::response::Oversize;
 use crate::row_cache::{RowCache, TableRows};
-use crate::scan::{self, MultiScanLookup, Oversize, ScanLookup, ScanRequestFault, Scanned};
+use crate::scan::{self, MultiScanLookup, ScanLookup, ScanRequestFault, Scanned};
 use crate::shard::{self, Line, Sharded};
 use crate::snapshot::{SequenceNumber, SnapshotId};
 use crate::storage::{HedgeWindow, Storage};
@@ -214,10 +215,10 @@ pub struct TableHandles {
     /// `server.max_multi_scan_values`: the values one `multi_scan` may ask
     /// for, its keys times its limit times one more than its columns.
     pub max_multi_scan_values: usize,
-    /// `server.max_scan_bytes`: the encoded size above which the server
-    /// refuses a Scan or `MultiScan` response, which the doctor holds a
-    /// table's runs against (`large_runs`).
-    pub max_scan_bytes: usize,
+    /// `server.max_response_bytes`: the encoded size above which the server
+    /// refuses a lookup response, which the doctor holds a table's runs
+    /// against (`large_runs`).
+    pub max_response_bytes: usize,
 }
 
 impl TableHandles {
@@ -245,7 +246,7 @@ impl TableHandles {
             findings,
             batch_fan_out: server.batch_fan_out,
             max_multi_scan_values: server.max_multi_scan_values,
-            max_scan_bytes: server.max_scan_bytes,
+            max_response_bytes: server.max_response_bytes,
         }
     }
 }
@@ -350,8 +351,8 @@ pub struct Table {
     scans: Option<Arc<Scans>>,
     /// `TableHandles::max_multi_scan_values`.
     max_multi_scan_values: usize,
-    /// `TableHandles::max_scan_bytes`.
-    max_scan_bytes: usize,
+    /// `TableHandles::max_response_bytes`.
+    max_response_bytes: usize,
     /// The serving generation. A `get` borrows it through one `load` guard
     /// for the lookup's whole duration, so the lookup does not see a swap,
     /// and a swap meanwhile keeps the borrowed generation alive until the
@@ -999,7 +1000,7 @@ struct ScanTally {
 
 /// The count of the Scans of one `scan_receipt` or `multi_scan_receipt`
 /// call, held for the caller who builds the response (RFD 025, Limits): a
-/// response the server refuses above `server.max_scan_bytes` counts each
+/// response the server refuses above `server.max_response_bytes` counts each
 /// key as an error, not as the rows it read. `sent` counts every key read
 /// as answered, `refused` as an error, and the size goes into
 /// `scan_response_bytes` either way. A receipt dropped unsettled, as when
@@ -1267,7 +1268,7 @@ impl Table {
             findings,
             batch_fan_out,
             max_multi_scan_values,
-            max_scan_bytes,
+            max_response_bytes,
         } = handles;
         let hedge = Arc::new(HedgeWindow::new(storage.hedge_config()));
         let span_hedge = Arc::new(HedgeWindow::new(storage.hedge_config()));
@@ -1300,7 +1301,7 @@ impl Table {
             span_hedge,
             scans,
             max_multi_scan_values,
-            max_scan_bytes,
+            max_response_bytes,
             current: ArcSwapOption::empty(),
             state: Mutex::new(TableState::Loading),
             known: Mutex::new(None),
@@ -1431,10 +1432,11 @@ impl Table {
         self.max_multi_scan_values
     }
 
-    /// `server.max_scan_bytes`, the encoded size above which a Scan or
-    /// `MultiScan` response is refused and `TableInfo` reports.
-    pub fn max_scan_bytes(&self) -> usize {
-        self.max_scan_bytes
+    /// `server.max_response_bytes`, the encoded size above which a `Get`,
+    /// `MultiGet`, Scan, or `MultiScan` response is refused and `TableInfo`
+    /// reports.
+    pub fn max_response_bytes(&self) -> usize {
+        self.max_response_bytes
     }
 
     /// First load: resolves the source, builds the snapshot the ref names,
@@ -2231,7 +2233,7 @@ impl Table {
             generation,
             declared,
             &config.formats(),
-            config.scan_limits(self.max_scan_bytes, self.max_multi_scan_values),
+            config.scan_limits(self.max_response_bytes, self.max_multi_scan_values),
         );
         let mut counts = FindingCounts::new();
         for finding in &report.findings {
@@ -2909,8 +2911,9 @@ mod tests {
     use crate::metric::testing::{Series, recorded, recorded_on, recorded_with};
     use crate::order::{Direction, OrderValue, OrderVariant};
     use crate::projection::MAX_FIELD_NUMBER;
+    use crate::response::Fits;
     use crate::row_cache::weigh;
-    use crate::scan::{BoundSide, Fits, ScanRequestFault, ScanRow, check_scan_request};
+    use crate::scan::{BoundSide, ScanRequestFault, ScanRow, check_scan_request};
     use crate::storage::testing::{DEADLINE_GUARD, Gauged, STALL};
     use crate::storage::{FILE_PREFIX, LocationError, LocationFault};
 
@@ -8322,7 +8325,7 @@ mod tests {
             config.lookups(),
             &ValueFormat::opaque,
             config.scan_limits(
-                ServerConfig::default().max_scan_bytes,
+                ServerConfig::default().max_response_bytes,
                 ServerConfig::default().max_multi_scan_values,
             ),
         )

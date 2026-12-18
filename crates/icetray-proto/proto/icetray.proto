@@ -44,20 +44,27 @@ package icetray.v1;
 // that is not protobuf.
 service Icetray {
   // Look up one key in one table. The response carries the id of the
-  // snapshot the server read it from.
+  // snapshot the server read it from. A response whose encoded size is
+  // above TableInfoResponse.max_response_bytes is never sent: the call is a
+  // FAILED_PRECONDITION error, the same on every attempt, whose message
+  // names the response's size and that bound, and the caller lists fewer
+  // columns or fewer fields.
   rpc Get(GetRequest) returns (GetResponse);
   // Look up many keys in one table. The response returns the results in
   // request order, all read from one snapshot. When the lookup of any key
   // fails, the whole call fails, so a response always covers every key of
   // the request, and the error is that of the first failing key in request
   // order. A caller that retries resends the whole batch; a
-  // FAILED_PRECONDITION error recurs on every retry.
+  // FAILED_PRECONDITION error recurs on every retry. As for Get, a response
+  // above TableInfoResponse.max_response_bytes is a FAILED_PRECONDITION
+  // error; its message names how many leading keys' results would have
+  // fit, and the caller lists fewer keys, fewer columns, or fewer fields.
   rpc MultiGet(MultiGetRequest) returns (MultiGetResponse);
   // Read the rows of one key in one ordered table, in order-value order,
   // one page at a time: a caller pages by passing the response's `next`
   // back as the next request's bound. The response carries the id of the
   // snapshot the server read it from. A response whose encoded size is
-  // above TableInfoResponse.max_scan_bytes is never sent: the call is a
+  // above TableInfoResponse.max_response_bytes is never sent: the call is a
   // FAILED_PRECONDITION error, the same on every attempt, whose message
   // names the response's size, that bound, and how many rows would have
   // fit, and the caller sets a smaller `limit` or lists fewer columns.
@@ -69,7 +76,7 @@ service Icetray {
   // covers every key of the request, and the error is that of the first
   // failing key in request order. A caller that retries resends the whole
   // call; a FAILED_PRECONDITION error recurs on every retry. As for
-  // Scan, a response above TableInfoResponse.max_scan_bytes is a
+  // Scan, a response above TableInfoResponse.max_response_bytes is a
   // FAILED_PRECONDITION error; its message names how many leading
   // keys' results would have fit, and the caller lists fewer keys, sets a
   // smaller `limit`, or lists fewer columns.
@@ -563,9 +570,9 @@ message TableInfoResponse {
   // INVALID_ARGUMENT error before any key is read, so a caller sizes its
   // keys and limit by it; 0 for a table with no order column.
   uint64 max_multi_scan_values = 13;
-  // The most bytes one Scan or MultiScan response may encode to. The server
-  // refuses a larger response as a FAILED_PRECONDITION error that carries
-  // no rows, so a caller sizes its limit, keys, and columns by it; 0 for a
-  // table with no order column.
-  uint64 max_scan_bytes = 14;
+  // The most bytes one Get, MultiGet, Scan, or MultiScan response may
+  // encode to. The server refuses a larger response as a FAILED_PRECONDITION
+  // error that carries no value or row, so a caller sizes its keys,
+  // columns, and limit by it. Every table reports it.
+  uint64 max_response_bytes = 14;
 }

@@ -72,10 +72,10 @@ limits in `[server]` ([Configuration](configuration.md#server)):
 `max_in_flight` calls at once, past which a call is `RESOURCE_EXHAUSTED`;
 `max_multi_get_values` per `MultiGet`; `batch_fan_out` GETs in flight
 per `MultiGet`, `Scan`, or `MultiScan`, past which the next GET waits for
-one to end; `max_multi_scan_values` per `MultiScan`; `max_scan_bytes`, the
-encoded size above which a `Scan` or `MultiScan` response is refused as
-`FAILED_PRECONDITION`; and the
-`get_deadline`, `multi_get_deadline`, `scan_deadline`, and
+one to end; `max_multi_scan_values` per `MultiScan`;
+`max_response_bytes`, the encoded size above which a `Get`, `MultiGet`,
+`Scan`, or `MultiScan` response is refused as `FAILED_PRECONDITION`; and
+the `get_deadline`, `multi_get_deadline`, `scan_deadline`, and
 `multi_scan_deadline` past which a call is `DEADLINE_EXCEEDED`.
 
 The listener serves plaintext gRPC and authenticates no caller. TLS,
@@ -115,13 +115,13 @@ Counters and histograms:
 | `icetray_refresh_errors_total` | `table`, `reason` | no: from the first error | Refreshes that failed and left the previous generation serving. icetray counts a failure it remembers for a snapshot once, when it first meets it ([Refresh and reload](#refresh-and-reload)). |
 | `icetray_generation_swaps_total` | `table` | every table | Generations a refresh swapped in. The first load is not counted. |
 | `icetray_config_reloads_total` | `result` | every result | Reloads that read a changed configuration file. |
-| `icetray_scans_total` | `table`, `result` | every ordered table and result | Scans of one key that an ordered table read; each key of a `MultiScan` counts one, and a key listed twice counts once. A request refused before any read is not counted. A call whose response the server refused above `server.max_scan_bytes` counts each key it read as `error`. A `MultiScan` that fails, runs past its deadline, or is canceled counts the keys it finished by their results and each key whose read failed as `error`, as a failed `MultiGet` counts the keys it completed; a failed one first finishes every key before its first failing key in request order. |
+| `icetray_scans_total` | `table`, `result` | every ordered table and result | Scans of one key that an ordered table read; each key of a `MultiScan` counts one, and a key listed twice counts once. A request refused before any read is not counted. A call whose response the server refused above `server.max_response_bytes` counts each key it read as `error`. A `MultiScan` that fails, runs past its deadline, or is canceled counts the keys it finished by their results and each key whose read failed as `error`, as a failed `MultiGet` counts the keys it completed; a failed one first finishes every key before its first failing key in request order. |
 | `icetray_lookup_seconds` (histogram) | `table`, `result` | every table and result | Lookup latency. |
 | `icetray_object_get_seconds` (histogram) | `kind` | every kind | Object-store GET latency. |
 | `icetray_scan_rows` (histogram) | `table` | every ordered table | Rows each answered Scan of one key returned. |
 | `icetray_scan_files` (histogram) | `table` | every ordered table | Files holding the key that each answered Scan of one key read: 1 for a key held in one file, as on a table compacted to one file per bucket; more for an edge key that a compaction rolling files by size split across files, and for a key in files that appends overlap. |
 | `icetray_scan_seconds` (histogram) | `table`, `temperature` | every ordered table and temperature | Latency of each answered Scan of one key. |
-| `icetray_scan_response_bytes` (histogram) | `table` | every ordered table | The encoded size of each `Scan` or `MultiScan` response the server built, one sample per call, a response it refused above `server.max_scan_bytes` included at the size it would have been. A sample in the buckets past `server.max_scan_bytes`, or a rise in `icetray_requests_total{code="failed_precondition"}` of `scan` or `multi_scan`, means callers request more than the bound allows. |
+| `icetray_scan_response_bytes` (histogram) | `table` | every ordered table | The encoded size of each `Scan` or `MultiScan` response the server built, one sample per call, a response it refused above `server.max_response_bytes` included at the size it would have been. A sample in the buckets past `server.max_response_bytes`, or a rise in `icetray_requests_total{code="failed_precondition"}` of `scan` or `multi_scan`, means callers request more than the bound allows. |
 
 The latency histograms' buckets run from 100 microseconds to 2 seconds,
 and `icetray_scan_seconds`' to 10. `icetray_scan_rows`' run from 0 to
@@ -214,7 +214,7 @@ The label values:
 - `result` of `icetray_config_reloads_total`: `applied`, `refused`.
 - `result` of `icetray_scans_total`: `rows` (the Scan returned at least
   one row), `empty` (it returned none), `error` (its read failed, or its
-  call's response was above `server.max_scan_bytes` and refused).
+  call's response was above `server.max_response_bytes` and refused).
 - `temperature`: `cold` (an order or value page of the Scan came from
   object storage, including through a fetch another call started),
   `warm` (otherwise).
@@ -742,7 +742,7 @@ through settings, mounted files, and environment variables.
   applied reload or restart. It is a warning and not a refusal, since it
   depends on the replica's memory, which the doctor does not see. Raise
   the limit, or lower `server.cache_bytes`; a reload measures it again.
-- `server.max_scan_bytes` bounds the response a `Scan` or `MultiScan`
+- `server.max_response_bytes` bounds the response a `Scan` or `MultiScan`
   sends, not what the call holds while it reads. Each file that holds
   the key reads up to the limit's rows of every requested column before
   the merge cuts them back to the limit, so one call holds about the
@@ -755,7 +755,10 @@ through settings, mounted files, and environment variables.
   doctor's `large_runs` advice names each file on which a `Scan` at the
   full limit would be refused. The owner bounds what a call holds with
   the table's `max_scan_rows` ([Configuration](configuration.md#tables)),
-  and with compaction, which lowers the files that hold a key.
+  and with compaction, which lowers the files that hold a key. A `Get` or
+  `MultiGet` likewise reads every value it requests before the server
+  measures its response, so the bound does not lower what one holds;
+  `server.max_multi_get_values` does.
 - For `disk` tables, raise the limit by their chunk files' size, the
   doctor's `predicted.disk_bytes`. On Linux, the kernel charges the page
   cache of the files a container reads to the container's memory limit,

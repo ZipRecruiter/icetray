@@ -72,7 +72,7 @@ impl Golden {
             self.table.config().lookups(),
             &ValueFormat::opaque,
             self.table.config().scan_limits(
-                ServerConfig::default().max_scan_bytes,
+                ServerConfig::default().max_response_bytes,
                 ServerConfig::default().max_multi_scan_values,
             ),
         )

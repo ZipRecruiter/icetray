@@ -64,6 +64,19 @@
 > alternatives, since a key-value table's hot rows now sit in the row
 > cache (RFD 026). See RFD 027.
 
+> Updated 2026-12-18: `server.max_scan_bytes` is renamed
+> `server.max_response_bytes` and bounds Get and MultiGet responses as
+> well as Scan and MultiScan ones, so every call that returns values
+> meets the one limit a gRPC client's receive limit sets, and TableInfo
+> reports it for every table. A refused MultiGet names how many leading
+> keys' results fit. The server reads a lookup's values before it
+> measures them, so the bound saves no GET and no memory; it keeps an
+> oversized response off the network and answers with what fits where a
+> client would fail on its own message limit. Measuring costs about 2 ns
+> a value, about 2 µs for a response of 1,000 values, under 2% of
+> encoding that response at 4 KiB values and 7.5% at 64-byte values. See
+> RFD 010.
+
 ## Problem
 
 icetray serves tables with at most one row per key, and that remains its
@@ -147,8 +160,8 @@ direction under a limit and optional bounds on the order value.
   answered at each position as `MultiGet` answers it, and fails the
   whole call when any key fails, as for `MultiGet`. `TableInfo` reports
   the order column, its type, `max_scan_rows`,
-  `server.max_multi_scan_values`, and `server.max_scan_bytes`. Errors
-  follow RFD 010 (Transport and client contract) as for `Get` and
+  `server.max_multi_scan_values`, and `server.max_response_bytes`.
+  Errors follow RFD 010 (Transport and client contract) as for `Get` and
   `MultiGet`, and a malformed request is `INVALID_ARGUMENT`: an
   unspecified direction, a limit of 0 or above `max_scan_rows`, a key
   or bound of the wrong variant, a `start` at or above `before`, which
@@ -167,7 +180,7 @@ direction under a limit and optional bounds on the order value.
   retryable `UNAVAILABLE`. A value that is not
   the protobuf its column declares is `FAILED_PRECONDITION` as for `Get`
   (RFD 024), naming the order value of its row, and so is a response
-  above `server.max_scan_bytes` (Limits).
+  above `server.max_response_bytes` (Limits).
 - **Paging.** A caller pages by passing `next` back unchanged, every
   other field of the request as it was. `next` follows the last row
   returned: reading newest first it is that row's order value, and the
@@ -361,8 +374,8 @@ direction under a limit and optional bounds on the order value.
   MultiScan of one key as to any other, and a caller reading one key's
   full limit over many columns uses Scan. `server.scan_deadline` bounds
   one Scan and each span GET, and `server.multi_scan_deadline` one
-  MultiScan. `server.max_scan_bytes`, 4 MiB by default, a gRPC client's
-  default message limit, bounds the encoded size of one Scan or
+  MultiScan. `server.max_response_bytes`, 4 MiB by default, a gRPC
+  client's default message limit, bounds the encoded size of one Scan or
   MultiScan response. The server refuses a larger response as
   `FAILED_PRECONDITION`, returning no rows and naming its size, the
   bound, and the rows that would fit, and counts it as an error; a
@@ -411,7 +424,7 @@ direction under a limit and optional bounds on the order value.
   than the default `max_scan_rows`, which a caller reads in more than
   one Scan, and `large_runs` a file where `max_scan_rows` rows of the
   configured value columns, at the footer's uncompressed bytes per row,
-  would exceed `server.max_scan_bytes`, so a Scan at the full limit
+  would exceed `server.max_response_bytes`, so a Scan at the full limit
   would be refused. The bloom findings divide a row group's filter bits
   by its distinct keys, which the load counts.
 - **Metrics.** `icetray_scans_total` by table and result (`rows`,

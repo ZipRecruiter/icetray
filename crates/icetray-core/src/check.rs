@@ -119,7 +119,7 @@ pub mod thresholds {
     /// default to read whole (RFD 025, Levels and findings). Fixed, as
     /// every threshold is (RFD 016): a table's own `max_scan_rows` does not
     /// move it. `large_runs` has no threshold of its own: it is judged
-    /// against the table's `max_scan_rows` and `server.max_scan_bytes`
+    /// against the table's `max_scan_rows` and `server.max_response_bytes`
     /// (`ScanLimits`).
     pub const RUN_ROWS_ADVICE: u32 = crate::config::DEFAULT_MAX_SCAN_ROWS;
 }
@@ -131,8 +131,8 @@ pub mod thresholds {
 pub struct ScanLimits {
     /// The table's effective `max_scan_rows` (`TableConfig::scan_rows`).
     pub max_scan_rows: u32,
-    /// `server.max_scan_bytes`.
-    pub max_scan_bytes: usize,
+    /// `server.max_response_bytes`.
+    pub max_response_bytes: usize,
     /// `server.max_multi_scan_values`.
     pub max_multi_scan_values: usize,
 }
@@ -348,7 +348,7 @@ pub enum FindingCode {
     LongRuns,
     /// On an ordered table, `max_scan_rows` rows of a file's configured
     /// value columns, at the footer's uncompressed bytes per row, exceed
-    /// `server.max_scan_bytes` (`ScanLimits`), so a Scan at the full limit
+    /// `server.max_response_bytes` (`ScanLimits`), so a Scan at the full limit
     /// is refused.
     LargeRuns,
     /// A key is longer than `contract::KEY_BYTES_ADVICE`.
@@ -887,8 +887,8 @@ pub struct OrderSummary {
     /// `server.max_multi_scan_values`, as `TableInfo` reports it.
     pub max_multi_scan_values: usize,
     /// The encoded size above which a Scan or `MultiScan` response is
-    /// refused: `server.max_scan_bytes`, as `TableInfo` reports it.
-    pub max_scan_bytes: usize,
+    /// refused: `server.max_response_bytes`, as `TableInfo` reports it.
+    pub max_response_bytes: usize,
     /// The rows of the longest run of one key in any one file. A key that
     /// several files hold, as appends between compactions leave it, has
     /// more rows than its longest run, so this is a floor on its history.
@@ -1065,7 +1065,7 @@ pub fn diagnose(
             order_type: order.order_type,
             max_scan_rows: limits.max_scan_rows,
             max_multi_scan_values: limits.max_multi_scan_values,
-            max_scan_bytes: limits.max_scan_bytes,
+            max_response_bytes: limits.max_response_bytes,
             longest_run: longest_run_of(facts.iter().filter_map(|file| file.report.order.as_ref())),
             gets_per_scan,
             files_probed: caps.cost.files_probed,
@@ -2097,7 +2097,7 @@ fn file_layout_advice(
 /// and, where the table's `scan` limits are known, `large_runs` where
 /// `max_scan_rows` rows of the configured value columns, at the footer's
 /// uncompressed bytes per row, `value_bytes` over the file's `rows`, are
-/// more than `max_scan_bytes`, so a Scan at the full limit would be
+/// more than `max_response_bytes`, so a Scan at the full limit would be
 /// refused, compared in integers.
 fn order_advice(
     path: &str,
@@ -2123,14 +2123,14 @@ fn order_advice(
         return;
     };
     let scan_rows = u64::from(limits.max_scan_rows);
-    let bound = approx::count(limits.max_scan_bytes);
+    let bound = approx::count(limits.max_response_bytes);
     let scan_bytes = value_bytes.saturating_mul(scan_rows);
     if rows > 0 && scan_bytes > bound.saturating_mul(rows) {
         findings.push(Finding::advice(
             FindingCode::LargeRuns,
             Some(path),
             format!(
-                "{scan_rows} rows of the configured value columns come to {bytes} uncompressed bytes at this file's {per_row} bytes per row, above server.max_scan_bytes {bound}, so a Scan at max_scan_rows {scan_rows} is refused as FAILED_PRECONDITION; the figure counts the value columns alone, so a table a little under the bound can still be refused, since each row also carries its order value and framing (lower max_scan_rows, have callers request fewer rows or columns, or raise server.max_scan_bytes where every client accepts larger messages)",
+                "{scan_rows} rows of the configured value columns come to {bytes} uncompressed bytes at this file's {per_row} bytes per row, above server.max_response_bytes {bound}, so a Scan at max_scan_rows {scan_rows} is refused as FAILED_PRECONDITION; the figure counts the value columns alone, so a table a little under the bound can still be refused, since each row also carries its order value and framing (lower max_scan_rows, have callers request fewer rows or columns, or raise server.max_response_bytes where every client accepts larger messages)",
                 bytes = scan_bytes / rows,
                 per_row = value_bytes / rows,
             ),

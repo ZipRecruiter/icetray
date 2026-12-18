@@ -139,7 +139,7 @@ pub async fn doctor(
                     configured.lookups(),
                     &configured.formats(),
                     configured.scan_limits(
-                        config.server.max_scan_bytes,
+                        config.server.max_response_bytes,
                         config.server.max_multi_scan_values,
                     ),
                 )
@@ -216,7 +216,7 @@ pub async fn info(config: &Config, only: Option<&str>) -> Result<(), CliError> {
             entry.lookups(),
             &entry.formats(),
             entry.scan_limits(
-                config.server.max_scan_bytes,
+                config.server.max_response_bytes,
                 config.server.max_multi_scan_values,
             ),
         );

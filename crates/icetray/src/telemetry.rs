@@ -58,9 +58,9 @@ pub const SCAN_FILES_BUCKETS: [f64; 11] =
 
 /// Histogram bucket bounds in bytes for `scan_response_bytes`: fourfold from
 /// 1 KiB to 1 MiB, then doubling to 16 MiB through the default
-/// `server.max_scan_bytes` (`DEFAULT_MAX_SCAN_BYTES`), so a response at the
-/// bound and one just past it fall in different buckets, then fourfold to
-/// 256 MiB for the size of a refused response.
+/// `server.max_response_bytes` (`DEFAULT_MAX_RESPONSE_BYTES`), so a response
+/// at the bound and one just past it fall in different buckets, then
+/// fourfold to 256 MiB for the size of a refused response.
 pub const SCAN_RESPONSE_BUCKETS: [f64; 12] = [
     1_024.0,
     4_096.0,

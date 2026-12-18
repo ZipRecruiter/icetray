@@ -124,7 +124,7 @@ const FIELD_12_VARINT_TAG: u8 = 0x60;
 const FIELD_13_VARINT_TAG: u8 = 0x68;
 
 /// The tag byte that opens a varint field 14, `14 << 3`:
-/// `TableInfoResponse.max_scan_bytes`.
+/// `TableInfoResponse.max_response_bytes`.
 const FIELD_14_VARINT_TAG: u8 = 0x70;
 
 /// A snapshot id under 128, whose varint is the one byte of its value.
@@ -222,9 +222,9 @@ const MAX_SCAN_ROWS: u32 = 1_000;
 /// the field's width is under test.
 const MAX_MULTI_SCAN_VALUES: u64 = 5_000_000_000;
 
-/// `TableInfoResponse.max_scan_bytes` in the tests: above `u32`, so the
+/// `TableInfoResponse.max_response_bytes` in the tests: above `u32`, so the
 /// field's width is under test.
-const MAX_SCAN_BYTES: u64 = 6_000_000_000;
+const MAX_RESPONSE_BYTES: u64 = 6_000_000_000;
 
 /// The width of the fixture ordered table's `fixed` order column.
 const ORDER_WIDTH: u32 = 12;
@@ -563,7 +563,7 @@ fn test_round_trip_table_info_response_order_fields_every_order_type() {
             },
             max_scan_rows: MAX_SCAN_ROWS,
             max_multi_scan_values: MAX_MULTI_SCAN_VALUES,
-            max_scan_bytes: MAX_SCAN_BYTES,
+            max_response_bytes: MAX_RESPONSE_BYTES,
             ..TableInfoResponse::default()
         };
         assert_round_trips(&response);
@@ -876,7 +876,7 @@ fn test_encode_table_info_order_fields_exact_bytes() {
         order_width: ORDER_WIDTH,
         max_scan_rows: SCAN_LIMIT,
         max_multi_scan_values: MAX_MULTI_SCAN_VALUES,
-        max_scan_bytes: MAX_SCAN_BYTES,
+        max_response_bytes: MAX_RESPONSE_BYTES,
         ..TableInfoResponse::default()
     };
     let wire = [
@@ -891,7 +891,7 @@ fn test_encode_table_info_order_fields_exact_bytes() {
         vec![FIELD_13_VARINT_TAG],
         varint(i64::try_from(MAX_MULTI_SCAN_VALUES).unwrap()),
         vec![FIELD_14_VARINT_TAG],
-        varint(i64::try_from(MAX_SCAN_BYTES).unwrap()),
+        varint(i64::try_from(MAX_RESPONSE_BYTES).unwrap()),
     ]
     .concat();
     assert_eq!(response.encode_to_vec(), wire);

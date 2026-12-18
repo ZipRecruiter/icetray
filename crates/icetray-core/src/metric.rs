@@ -89,7 +89,7 @@ pub const SCAN_FILES: &str = "icetray_scan_files";
 pub const SCAN_SECONDS: &str = "icetray_scan_seconds";
 /// The encoded size in bytes of each Scan or `MultiScan` response, by
 /// `table`, one sample per call, one the server refused above
-/// `server.max_scan_bytes` included (RFD 025, Limits).
+/// `server.max_response_bytes` included (RFD 025, Limits).
 pub const SCAN_RESPONSE_BYTES: &str = "icetray_scan_response_bytes";
 
 // Every gauge below is written on the scrape path (the binary's

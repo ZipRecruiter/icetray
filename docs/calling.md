@@ -194,7 +194,8 @@ and the error is that of the first failing key in request order
 The caller then retries the whole batch when the error's row in
 [Errors and retries](#errors-and-retries) says to. On
 `FAILED_PRECONDITION`, the caller drops the key the error names or reads
-that column whole.
+that column whole, or, for a response above the size bound, splits the
+batch ([Response size](#response-size)).
 
 A batch may request up to `server.max_multi_get_values` values
 ([Configuration](configuration.md#server)), counting its keys times its
@@ -205,22 +206,62 @@ in flight at `server.batch_fan_out`
 ([Configuration](configuration.md#server)), so a large batch
 takes longer and its load on object storage stays within that cap.
 
+## Response size
+
+The server refuses to send a response whose encoded size is above
+`server.max_response_bytes` ([Configuration](configuration.md#server)),
+one bound for `Get`, `MultiGet`, `Scan`, and `MultiScan`, which
+`TableInfo` reports in `max_response_bytes` for every table. Its default
+is a gRPC client's default limit on a message it receives. The call
+fails as `FAILED_PRECONDITION`, with no value or row, and its message
+names the response's size, the bound, and what would have fit: how many
+leading keys' results of a `MultiGet` or `MultiScan`, or how many rows
+of a `Scan`. The size is the exact encoded size of the response message,
+which is what a client's message limit measures. The server reads the
+values before it measures them, so a refused call has still spent its
+lookups.
+
+Nothing about the same request changes on a retry. A caller of `Get`
+requests fewer columns, or trims a protobuf column to the fields it uses
+([Projecting protobuf fields](#projecting-protobuf-fields)). A caller of
+`MultiGet` can also split the batch where the keys reported to fit end.
+A caller of `Scan` lowers its `limit` or requests fewer columns. The
+rows reported to fit are counted with the `next` a response of that many
+rows would carry, so a `Scan` at that limit is within the bound. A
+caller that sets a limit of 100 and pages with `next` (below) reads the
+same history in pages of at most 100 rows, each of which fits when 100
+rows of the requested columns come to less than the bound. An owner
+whose clients accept larger messages raises `server.max_response_bytes`
+([Configuration](configuration.md#server)) and the clients raise their
+own receive limit to match, as grpc-go's `MaxCallRecvMsgSize` does; the
+doctor's `large_runs` advice tells the owner which files, and so which
+tables, would be refused at the full limit.
+
+When no row of a `Scan` fits, the first row's values alone are above the
+bound, and a lower `limit` cannot help. The caller requests fewer
+columns, or trims a protobuf column to the fields it uses. To step past
+that row instead, it reads its order value with a `Scan` that lists no
+columns at a limit of 1, and steps past it as [Paging with
+`next`](#paging-with-next) describes for a malformed value. When not
+even the first key's result of a `MultiScan` fits, the caller reads that
+key with a `Scan`, whose refusal counts the rows that fit.
+
 ## Reading an ordered table
 
 An ordered table holds many rows per key, each with an order value, such
 as a time series by key and timestamp or the activity of each user. The
 table's owner configures its order column, and `TableInfo` reports it in
 `order_column`, its type in `order_type`, its width, for `fixed`, in
-`order_width`, the most rows one `Scan` returns in `max_scan_rows`, the
-most values one `MultiScan` may ask for in `max_multi_scan_values`, and
-the most bytes one `Scan` or `MultiScan` response may encode to in
-`max_scan_bytes`. A key-value table reports an empty `order_column` and a
-`max_scan_rows`, `max_multi_scan_values`, and `max_scan_bytes` of 0. These
-limits can change while a caller holds them: the owner changes a table's
+`order_width`, the most rows one `Scan` returns in `max_scan_rows`, and
+the most values one `MultiScan` may ask for in `max_multi_scan_values`.
+A key-value table reports an empty `order_column` and a `max_scan_rows`
+and `max_multi_scan_values` of 0. Every table reports
+`max_response_bytes` ([Response size](#response-size)). These limits can
+change while a caller holds them: the owner changes a table's
 `max_scan_rows` in place with a reload, and `max_multi_scan_values` and
-`max_scan_bytes`, which are the server's, with a restart. A caller that
-keeps them re-reads `TableInfo` when a call it sized by them fails as
-`INVALID_ARGUMENT` for its limit or its values, or as
+`max_response_bytes`, which are the server's, with a restart. A caller
+that keeps them re-reads `TableInfo` when a call it sized by them fails
+as `INVALID_ARGUMENT` for its limit or its values, or as
 `FAILED_PRECONDITION` for its response size. The server rejects a `Get`
 or `MultiGet` of an ordered table, and a `Scan` or `MultiScan` of a
 key-value table, as `INVALID_ARGUMENT`. It decides this from the table's
@@ -257,9 +298,9 @@ grpcurl -plaintext -proto crates/icetray-proto/proto/icetray.proto \
   `max_scan_rows`. The request must set it: a limit of 0, like one above
   `max_scan_rows`, is `INVALID_ARGUMENT`, and a caller that wants as many
   rows as one response may hold sets it to the `max_scan_rows` that
-  `TableInfo` reports. The response must also fit `server.max_scan_bytes`
-  ([Response size](#response-size)), so a caller whose values are large
-  sets a limit that fits.
+  `TableInfo` reports. The response must also fit
+  `server.max_response_bytes` ([Response size](#response-size)), so a
+  caller whose values are large sets a limit that fits.
 - **Bounds.** The bounds are half-open: `start` is inclusive and `before`
   exclusive, so a row is returned when its order value is at or above
   `start` and below `before`. Either may be left unset. When both are set,
@@ -304,41 +345,6 @@ hold a key follows from how the writer commits to the table ([Levels of
 an ordered table](table-layout.md#levels-of-an-ordered-table)), and a
 `Scan` reads every one of them ([Performance and
 tuning](performance.md#what-a-scan-costs)).
-
-### Response size
-
-The server refuses to send a `Scan` or `MultiScan` response whose encoded
-size is above `server.max_scan_bytes`
-([Configuration](configuration.md#server)), which `TableInfo` reports in
-`max_scan_bytes`. Its default is set to a gRPC client's default limit on a
-message it receives. The call fails as `FAILED_PRECONDITION`,
-with no rows, and its message names the response's size, the bound, and
-how many rows of a `Scan`, or how many leading keys' results of a
-`MultiScan`, would have fit. The size is the
-exact encoded size of the response message, which is what a client's
-message limit measures.
-
-Nothing about the same request changes on a retry, so the caller lowers
-its `limit` or requests fewer columns. The rows reported to fit are
-counted with the `next` a response of that many rows would carry, so a
-`Scan` at that limit is within the bound. A caller that sets a limit of
-100 and pages with `next` (below) reads the same history in pages of at
-most 100 rows, each of which fits when 100 rows of the requested columns
-come to less than the bound. An owner whose clients accept larger
-messages raises `server.max_scan_bytes`
-([Configuration](configuration.md#server)) and the clients raise their
-own receive limit to match, as grpc-go's `MaxCallRecvMsgSize` does; the
-doctor's `large_runs` advice tells the owner which files, and so which
-tables, would be refused at the full limit.
-
-When no row fits, the first row's values alone are above the bound, and
-a lower `limit` cannot help. The caller requests fewer columns, or trims
-a protobuf column to the fields it uses. To step past that row instead,
-it reads its order value with a `Scan` that lists no columns at a limit
-of 1, and steps past it as [Paging with `next`](#paging-with-next)
-describes for a malformed value. When not even the first key's result of
-a `MultiScan` fits, the caller reads that key with a `Scan`, whose refusal
-counts the rows that fit.
 
 ## Paging with `next`
 
@@ -444,7 +450,7 @@ its bound, and a caller reading one key's full limit over
 several columns uses `Scan`. The GETs one `Scan` or `MultiScan` holds in
 flight are capped at `server.batch_fan_out`, as for `MultiGet`.
 
-The whole `MultiScan` response is held to `server.max_scan_bytes`
+The whole `MultiScan` response is held to `server.max_response_bytes`
 ([Response size](#response-size)), and a key listed twice counts at each
 position among the leading keys' results that would have fit. The caller
 requests fewer keys or a smaller limit.
@@ -478,7 +484,7 @@ worth a retry, and the client raises its limit, or the caller lowers its
 |---|---|---|
 | `NOT_FOUND` | The server does not serve a table of that name. | No |
 | `INVALID_ARGUMENT` | The request is invalid: a missing key, a key variant that does not match the table's key type, a uuid key that is not sixteen bytes, a column the table does not serve or one listed twice, a field list for a column that is not protobuf, a field number outside 1 to 536,870,911 or one listed twice, a `MultiGet` or `MultiScan` over its values limit, a `Scan` or `MultiScan` that sets no direction, sets a limit of 0 or one above the table's `max_scan_rows`, or sets a bound of the wrong variant, a bound with no variant, or a `start` at or above `before` (an empty window), or a call of the wrong kind for the table (`Get` or `MultiGet` of an ordered table, `Scan` or `MultiScan` of a key-value table). | No; fix the request |
-| `FAILED_PRECONDITION` | A request listed fields of a value that is not protobuf. The error names the table, column, and key, and for a `Scan` the order value of the row that holds the value, which a caller paging the key's rows steps past ([Paging with `next`](#paging-with-next)). Or a `Scan` or `MultiScan` response would encode to more than `server.max_scan_bytes` ([Response size](#response-size)). | No; it recurs until the writer rewrites the value. Read that column whole, or drop the key. For a response size, lower `limit` or request fewer columns or keys, or, when nothing fits, as [Response size](#response-size) describes. |
+| `FAILED_PRECONDITION` | A request listed fields of a value that is not protobuf. The error names the table, column, and key, and for a `Scan` the order value of the row that holds the value, which a caller paging the key's rows steps past ([Paging with `next`](#paging-with-next)). Or a `Get`, `MultiGet`, `Scan`, or `MultiScan` response would encode to more than `server.max_response_bytes` ([Response size](#response-size)). | No; it recurs until the writer rewrites the value. Read that column whole, or drop the key. For a response size, lower `limit` or request fewer columns or keys, or, when nothing fits, as [Response size](#response-size) describes. |
 | `RESOURCE_EXHAUSTED` | The server is at `server.max_in_flight` calls and refused this one at once. | Yes, with backoff |
 | `UNAVAILABLE` | A read from object storage or local disk failed, the table is not ready yet, or a lookup was canceled. | Yes |
 | `DEADLINE_EXCEEDED` | A `Get`, or a page fetch within any lookup, ran past `server.get_deadline`, a `MultiGet` ran past `server.multi_get_deadline`, a `Scan`, or a GET within any `Scan` or `MultiScan`, of a span of pages or of a key page under `bloom`, ran past `server.scan_deadline`, or a `MultiScan` ran past `server.multi_scan_deadline`. [Configuration](configuration.md#server) gives each deadline. | Yes, if the caller's own deadline allows |

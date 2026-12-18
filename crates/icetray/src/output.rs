@@ -772,7 +772,7 @@ mod tests {
             order_type: OrderType::Binary,
             max_scan_rows: SCAN_ROWS,
             max_multi_scan_values: MULTI_SCAN_VALUES,
-            max_scan_bytes: SCAN_BYTES,
+            max_response_bytes: SCAN_BYTES,
             longest_run: LONGEST_RUN,
             gets_per_scan: GETS_PER_SCAN,
             files_probed: FILES_PROBED,
@@ -791,7 +791,7 @@ mod tests {
             line["order"]["max_multi_scan_values"],
             Json::from(MULTI_SCAN_VALUES)
         );
-        assert_eq!(line["order"]["max_scan_bytes"], Json::from(SCAN_BYTES));
+        assert_eq!(line["order"]["max_response_bytes"], Json::from(SCAN_BYTES));
         assert_eq!(line["order"]["longest_run"], Json::from(LONGEST_RUN));
         assert_eq!(line["order"]["gets_per_scan"], Json::from(GETS_PER_SCAN));
         assert_eq!(line["order"]["files_probed"], Json::from(FILES_PROBED));

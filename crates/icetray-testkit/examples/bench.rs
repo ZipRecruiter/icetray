@@ -6704,7 +6704,7 @@ fn reference_settings(cli: &Cli, warehouse: &str, tables: &[GoldenTable]) -> Jso
             .first()
             .and_then(|&table| reference_config(warehouse, table, Tier::Full).scan_rows()),
         "max_multi_scan_values": serving().max_multi_scan_values,
-        "max_scan_bytes": ServerConfig::default().max_scan_bytes,
+        "max_response_bytes": ServerConfig::default().max_response_bytes,
         "scan_limit": "every Scan scenario at max_scan_rows, the served tables' limit",
         "tier_samples": REFERENCE_TIER_SAMPLES,
         "multi_scan_keys": REFERENCE_MULTI_KEYS,
