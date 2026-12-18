@@ -2448,6 +2448,52 @@ mod tests {
         assert!(is_s3_express_bucket("table--use1-az4--xa-s3"));
         assert!(!is_s3_express_bucket("table-usw2-az1"));
         assert!(!is_s3_express_bucket("x-s3"));
+        assert!(!is_s3_express_bucket("table--x-s3-copy"));
+        assert!(!is_s3_express_bucket("table--X-S3"));
+    }
+
+    /// A storage signing S3 requests in us-west-2 with static keys, with
+    /// no endpoint override. Building a store sends nothing.
+    fn signed_s3_storage() -> Storage {
+        Storage::new(StorageConfig {
+            s3: Some(S3Config {
+                region: Some("us-west-2".to_string()),
+                access_key_id: Some(TEST_KEY_ID.to_string()),
+                secret_access_key: Some(TEST_SECRET.to_string()),
+                ..S3Config::default()
+            }),
+            ..StorageConfig::default()
+        })
+    }
+
+    /// A directory bucket's store targets the zonal endpoint its name
+    /// encodes and signs through a session provider. `object_store` shows
+    /// neither on its API, only in the store's `Debug`.
+    #[test]
+    fn test_directory_bucket_store_uses_the_zonal_endpoint_and_a_session() {
+        let located = signed_s3_storage()
+            .locate_loaded("s3://table--usw2-az1--x-s3/db/t")
+            .unwrap();
+        let store = format!("{:?}", located.store);
+        assert!(
+            store.contains(
+                "https://table--usw2-az1--x-s3.s3express-usw2-az1.us-west-2.amazonaws.com"
+            ),
+            "{store}"
+        );
+        assert!(store.contains("session_provider: Some("), "{store}");
+    }
+
+    /// A general purpose bucket's store keeps the regional endpoint and
+    /// signs with the configured credentials alone.
+    #[test]
+    fn test_general_purpose_bucket_store_opens_no_session() {
+        let located = signed_s3_storage()
+            .locate_loaded(&format!("s3://{BUCKET}/db/t"))
+            .unwrap();
+        let store = format!("{:?}", located.store);
+        assert!(!store.contains("s3express"), "{store}");
+        assert!(store.contains("session_provider: None"), "{store}");
     }
 
     #[test]
