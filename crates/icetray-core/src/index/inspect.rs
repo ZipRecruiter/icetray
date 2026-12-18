@@ -368,9 +368,10 @@ fn check_row_counts(path: &str, metadata: &ParquetMetaData) -> Result<()> {
 /// bytes, checked once so that the lookup path converts its numbers with no
 /// fallible step: an index is present, the column chunk has a non-negative
 /// offset and size and ends at or before the file's last byte, every page
-/// has a non-negative offset and size and lies inside the chunk, the
-/// first page is at row zero, first rows are strictly increasing and inside
-/// the row group, and a row group with rows has a page. A footer without
+/// has a non-negative offset and a size above zero, since its size counts
+/// its header, and lies inside the chunk, the first page is at row zero,
+/// first rows are strictly increasing and inside the row group, and a row
+/// group with rows has a page. A footer without
 /// the index is `FileFault::MissingPageIndex`; one whose index fails a
 /// check is `FileFault::InconsistentOffsetIndex`.
 fn check_offset_index(
@@ -397,8 +398,9 @@ fn check_offset_index(
         let mut previous: Option<i64> = None;
         for location in locations {
             let in_chunk = u64::try_from(location.offset).is_ok_and(|start| {
-                u64::try_from(location.compressed_page_size)
-                    .is_ok_and(|len| start >= chunk.start && start.saturating_add(len) <= chunk.end)
+                u64::try_from(location.compressed_page_size).is_ok_and(|len| {
+                    len > 0 && start >= chunk.start && start.saturating_add(len) <= chunk.end
+                })
             });
             let in_group = location.first_row_index >= 0 && location.first_row_index < rows;
             let in_order = previous.map_or(location.first_row_index == 0, |first| {
@@ -1238,6 +1240,8 @@ mod tests {
             negative_offset[0].offset = -1;
             let mut negative_size = pages.clone();
             negative_size[1].compressed_page_size = -1;
+            let mut zero_size = pages.clone();
+            zero_size[1].compressed_page_size = 0;
             let mut before_chunk = pages.clone();
             before_chunk[0].offset = i64::try_from(chunk_start).unwrap() - 1;
             let mut past_chunk = pages.clone();
@@ -1250,6 +1254,7 @@ mod tests {
                 first_row_one,
                 negative_offset,
                 negative_size,
+                zero_size,
                 before_chunk,
                 past_chunk,
                 not_increasing,
