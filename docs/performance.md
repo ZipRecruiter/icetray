@@ -39,13 +39,16 @@ present, and costs only finding the row: nothing outside memory under
 and nothing once the row cache holds the row's presence.
 
 A cold hit spends nearly all of its time waiting on its GET, so its
-latency is the object store's. A warm hit the row cache does not serve
-and a miss under `full` stay in memory and take microseconds. Under
-`disk` they add a local read of one key page, a memory copy while the
-chunk file is in the kernel's page cache and a device read when it is
-not. `icetray get` prints each
-lookup's `gets`, so an owner can measure a residency's GET count on a
-real table before configuring it.
+latency is the object store's. AWS offers an S3 Express One Zone
+directory bucket ([Configuration](configuration.md#storages3)) for a
+lower first-byte latency than a general purpose bucket, to a reader in
+the bucket's zone ([Deploying](operating.md#deploying)); this guide has
+not measured it. A warm hit the row cache does not serve and a miss
+under `full` stay in memory and take microseconds. Under `disk` they add
+a local read of one key page, a memory copy while the chunk file is in
+the kernel's page cache and a device read when it is not. `icetray get`
+prints each lookup's `gets`, so an owner can measure a residency's GET
+count on a real table before configuring it.
 
 ### MultiGet fan-out
 

@@ -4,6 +4,17 @@
 > storage layer builds, so the chain runs once per credential lifetime
 > for the process rather than once per bucket.
 
+> Updated 2026-12-18: a bucket named with a suffix AWS reserves for S3
+> Express One Zone, `--x-s3` for a directory bucket and `--xa-s3` for an
+> access point to one, is read through the same layer with the
+> object-store client's S3 Express support: its reads go to the zonal
+> endpoint the name encodes and sign with `CreateSession` session
+> credentials, which the configured static keys or the one credential
+> bridge obtain. No setting turns it on. Such a bucket is refused while
+> `storage.s3.endpoint` is set, since the endpoint would carry its reads
+> but not its `CreateSession`, and so is one whose name holds no zone
+> id.
+
 ## Problem
 
 icetray reads five kinds of bytes: table metadata, manifest lists,

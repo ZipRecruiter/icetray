@@ -694,6 +694,14 @@ through settings, mounted files, and environment variables.
   for reads of a table bucket's objects. icetray does not use credentials
   that a catalog or Lake Formation vends, so the role's own permissions
   must allow every read.
+- A table in an S3 Express One Zone directory bucket needs
+  `s3express:CreateSession` on the bucket, or on its access point, in
+  place of `s3:GetObject` ([Configuration](configuration.md#storages3)).
+  The bucket keeps its objects in one Availability Zone or Local Zone, so
+  a replica in another zone reads across zones, and reads of the bucket
+  fail while that zone is unavailable. Run the replicas that read it in
+  the bucket's zone; replicas spread across zones do not spread the
+  bucket.
 
 ### Memory
 
