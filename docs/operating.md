@@ -88,8 +88,9 @@ covers.
 ## Metrics
 
 The metrics listener serves `/metrics` in the Prometheus text format, and
-`/ready`. Every metric has a `# HELP` line. Every label value comes from a
-closed set, listed below.
+`/ready`. It closes a connection that sends no complete request headers
+within 10 seconds. Every metric has a `# HELP` line. Every label value
+comes from a closed set, listed below.
 
 Counters and histograms:
 

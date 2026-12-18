@@ -14,7 +14,7 @@ use hyper::header::CONTENT_TYPE;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -41,6 +41,13 @@ pub const NOT_READY_BODY: &str = "not ready";
 /// enough that a readiness probe at the usual period still finds the
 /// listener answering.
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+/// How long a connection may take to send a request's headers before the
+/// listener closes it. A scraper or a probe sends its headers at once, so a
+/// connection that has sent none in this long holds a task and a
+/// descriptor, from the limit the page cache's disk level also draws on,
+/// for nothing.
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Serves `/metrics` (through `Scrape::render`) and `/ready` on
 /// `listener` until `shutdown` becomes true, then aborts the open connections and returns. Only the shutdown
@@ -82,7 +89,7 @@ pub async fn serve_http(
             let service = service_fn(move |request| {
                 std::future::ready(Ok::<_, Infallible>(respond(&request, &scrape, &ready)))
             });
-            if let Err(error) = http1::Builder::new()
+            if let Err(error) = connection()
                 .serve_connection(TokioIo::new(stream), service)
                 .await
             {
@@ -93,6 +100,16 @@ pub async fn serve_http(
         });
     }
     connections.shutdown().await;
+}
+
+/// The HTTP/1 settings of every connection: `HEADER_READ_TIMEOUT`, which
+/// hyper applies only with a timer set.
+fn connection() -> http1::Builder {
+    let mut builder = http1::Builder::new();
+    builder
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_READ_TIMEOUT);
+    builder
 }
 
 /// One response: the exposition, the readiness, or 404.
@@ -121,4 +138,42 @@ fn respond(
             .body(Full::default()),
     };
     response.expect("a status code and one constant header form a valid response")
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::AsyncReadExt as _;
+    use tokio::net::TcpStream;
+
+    use super::*;
+
+    /// Time is paused, so it advances only when every task waits, and the
+    /// peer's two reads end at the two deadlines with no wall-clock wait.
+    #[tokio::test(start_paused = true)]
+    async fn test_connection_closes_a_peer_that_sends_no_headers_at_the_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let service = service_fn(|_| {
+                std::future::ready(Ok::<_, Infallible>(Response::new(Full::new(Bytes::new()))))
+            });
+            connection()
+                .serve_connection(TokioIo::new(stream), service)
+                .await
+        });
+        let mut peer = TcpStream::connect(address).await.unwrap();
+        let mut received = Vec::new();
+        let just_before = HEADER_READ_TIMEOUT
+            .checked_sub(Duration::from_millis(1))
+            .unwrap();
+        assert!(
+            tokio::time::timeout(just_before, peer.read_to_end(&mut received))
+                .await
+                .is_err(),
+            "the connection is open before the timeout"
+        );
+        peer.read_to_end(&mut received).await.unwrap();
+        assert!(server.await.unwrap().is_err(), "and ended by it");
+    }
 }
