@@ -2596,7 +2596,7 @@ dependencies = [
 
 [[package]]
 name = "icetray"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arc-swap",
  "base64 0.23.1",
@@ -2632,7 +2632,7 @@ dependencies = [
 
 [[package]]
 name = "icetray-core"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arc-swap",
  "arrow",
@@ -2676,7 +2676,7 @@ dependencies = [
 
 [[package]]
 name = "icetray-proto"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "prost",
  "protoc-bin-vendored",
@@ -2687,7 +2687,7 @@ dependencies = [
 
 [[package]]
 name = "icetray-testkit"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "arrow",
  "async-trait",
